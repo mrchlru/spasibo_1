@@ -4,34 +4,34 @@ import {
   fetchAuthedMediaUrl,
   getNyGift,
   getNyState,
-  getNyWall,
   openNyGift,
-  uploadNyPhoto,
+  reserveNyGift,
 } from '../api';
-import NyMindBoard from '../components/ny/NyMindBoard';
-import { compressImageForNyUpload } from '../utils/nyImageCompress';
 import { openExternalLink } from '../utils/openExternalLink';
-import {
-  downloadBlobFile,
-  layoutNyWall,
-  mapWithConcurrency,
-  renderNyWallPng,
-} from '../utils/nyWallLayout';
 import { useModalAlert } from '../contexts/ModalAlertContext';
 
+const ORNAMENTS_REQUIRED = 4;
+const TRAY_X = [55, 128, 192, 265];
+const SLOT_XY = [
+  [160, 114],
+  [118, 196],
+  [205, 202],
+  [160, 276],
+];
+
 /**
- * Склонение «раз/раза/раз».
+ * Склонение «шарик/шарика/шариков».
  *
  * @param {number} n
  * @returns {string}
  */
-function pluralRaz(n) {
+function pluralBall(n) {
   const abs = Math.abs(n) % 100;
   const last = abs % 10;
-  if (abs > 10 && abs < 20) return 'раз';
-  if (last === 1) return 'раз';
-  if (last >= 2 && last <= 4) return 'раза';
-  return 'раз';
+  if (abs > 10 && abs < 20) return 'шариков';
+  if (last === 1) return 'шарик';
+  if (last >= 2 && last <= 4) return 'шарика';
+  return 'шариков';
 }
 
 /**
@@ -51,7 +51,176 @@ function detailToMessage(detail, fallback) {
 }
 
 /**
- * Экран новогоднего подарка: фото → тапы → сертификат → стена.
+ * SVG-путь звезды.
+ *
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} R
+ * @param {number} r
+ * @returns {string}
+ */
+function starPath(cx, cy, R, r) {
+  let d = '';
+  for (let i = 0; i < 10; i += 1) {
+    const a = -Math.PI / 2 + i * (Math.PI / 5);
+    const q = i % 2 ? r : R;
+    d += `${i ? 'L' : 'M'}${(cx + Math.cos(a) * q).toFixed(1)} ${(cy + Math.sin(a) * q).toFixed(1)}`;
+  }
+  return `${d}Z`;
+}
+
+/**
+ * Радиальный градиент для шариков.
+ *
+ * @param {string} id
+ * @param {string} c1
+ * @param {string} c2
+ * @returns {string}
+ */
+function radialGradient(id, c1, c2) {
+  return `<radialGradient id="${id}" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></radialGradient>`;
+}
+
+/**
+ * Точка на квадратичной кривой Безье.
+ *
+ * @param {number[]} g
+ * @param {number} t
+ * @returns {[number, number]}
+ */
+function bezierPoint(g, t) {
+  const u = 1 - t;
+  return [u * u * g[0] + 2 * u * t * g[2] + t * t * g[4], u * u * g[1] + 2 * u * t * g[3] + t * t * g[5]];
+}
+
+/**
+ * Markup SVG фона (ночное небо).
+ *
+ * @returns {string}
+ */
+function buildBackgroundMarkup() {
+  let markup =
+    '<defs><linearGradient id="ny-sky" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#050f2e"/><stop offset=".55" stop-color="#17406a"/><stop offset=".8" stop-color="#3a7c8c"/></linearGradient><linearGradient id="ny-gr" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f5faff"/><stop offset="1" stop-color="#a9c6e3"/></linearGradient><radialGradient id="ny-mn"><stop offset="0" stop-color="#fffbe6"/><stop offset="1" stop-color="#fffbe600"/></radialGradient><filter id="ny-bl"><feGaussianBlur stdDeviation="18"/></filter></defs><rect width="400" height="820" fill="url(#ny-sky)"/>';
+  markup +=
+    '<ellipse cx="230" cy="250" rx="170" ry="34" fill="#46ffb0" opacity=".28" filter="url(#ny-bl)" transform="rotate(-8 230 250)"/><ellipse cx="150" cy="300" rx="150" ry="24" fill="#8f7bff" opacity=".25" filter="url(#ny-bl)" transform="rotate(6 150 300)"/>';
+  for (let i = 0; i < 70; i += 1) {
+    const x = (i * 97) % 400;
+    const y = (i * 53) % 480;
+    markup += `<circle class="${styles.lt}" cx="${x}" cy="${y}" r="${i % 7 ? 0.8 : 1.5}" fill="#fff" style="animation-delay:${(i % 9) * 0.4}s"/>`;
+  }
+  markup +=
+    '<circle cx="78" cy="140" r="60" fill="url(#ny-mn)" opacity=".5"/><circle cx="78" cy="140" r="26" fill="#fffbe6"/><circle cx="70" cy="132" r="5" fill="#e6dfb8" opacity=".6"/><circle cx="87" cy="148" r="7" fill="#e6dfb8" opacity=".5"/>';
+  const mountain = (cx, top, w, h, fill, cap) => {
+    const base = 660;
+    const k = (y) => ((y - top) / (base - top)) * (w / 2);
+    return `<polygon points="${cx - w / 2},${base} ${cx},${top} ${cx + w / 2},${base}" fill="${fill}"/><polygon points="${cx},${top} ${cx - k(top + h * 0.24)},${top + h * 0.24} ${cx - w * 0.07},${top + h * 0.18} ${cx - w * 0.02},${top + h * 0.3} ${cx + w * 0.07},${top + h * 0.19} ${cx + k(top + h * 0.24)},${top + h * 0.24}" fill="${cap}"/>`;
+  };
+  markup +=
+    mountain(60, 470, 260, 190, '#2b5679', '#e9f3ff') +
+    mountain(250, 440, 300, 220, '#2e5c80', '#f2f8ff') +
+    mountain(390, 500, 220, 160, '#2a5273', '#e3eef9') +
+    mountain(150, 540, 260, 120, '#173c57', '#dbe9f7') +
+    mountain(330, 545, 240, 115, '#16364e', '#d3e3f3');
+  for (let i = 0; i < 14; i += 1) {
+    const x = i * 31 + 6;
+    const h = 26 + ((i * 7) % 20);
+    markup += `<polygon points="${x},650 ${x + 10},${650 - h} ${x + 20},650" fill="#0c3a2c"/><polygon points="${x + 10},${650 - h} ${x + 14},${650 - h + 10} ${x + 6},${650 - h + 10}" fill="#e9f3ff"/>`;
+  }
+  markup +=
+    '<path d="M0 640Q100 612 210 632T400 624V820H0Z" fill="url(#ny-gr)"/><path d="M0 700Q120 672 250 700T400 690V820H0Z" fill="#fff" opacity=".7"/>';
+  return markup;
+}
+
+/**
+ * Markup SVG ёлки.
+ *
+ * @returns {string}
+ */
+function buildTreeMarkup() {
+  const tiers = [
+    'M160 28L210 135Q192 148 176 138Q160 150 144 138Q128 148 110 135Z',
+    'M160 78L238 218Q214 234 196 222Q178 236 160 224Q142 236 124 222Q106 234 82 218Z',
+    'M160 128L268 312Q238 330 214 316Q187 332 160 318Q133 332 106 316Q82 330 52 312Z',
+  ];
+  const garlands = [
+    [135, 85, 160, 98, 185, 85],
+    [118, 122, 160, 152, 202, 122],
+    [92, 205, 160, 238, 228, 205],
+    [68, 292, 160, 336, 252, 292],
+  ];
+  const lightColors = ['#ff4d4d', '#ffe066', '#4dd2ff', '#7dff8a', '#ff8ce0'];
+  let markup =
+    '<defs>' +
+    radialGradient('ny-g1', '#ff8a8a', '#a81f2b') +
+    radialGradient('ny-g2', '#8fd0ff', '#1f4fb0') +
+    radialGradient('ny-g4', '#d9a8ff', '#5a2aa8') +
+    '<linearGradient id="ny-gd" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#fff0a0"/><stop offset=".5" stop-color="#ffc83d"/><stop offset="1" stop-color="#c98712"/></linearGradient><linearGradient id="ny-tg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2fae5c"/><stop offset="1" stop-color="#0f5d33"/></linearGradient><filter id="ny-gl"><feGaussianBlur stdDeviation="3"/></filter></defs>';
+  markup +=
+    '<ellipse cx="160" cy="340" rx="125" ry="14" fill="#5b7fa8" opacity=".35"/><rect x="143" y="305" width="34" height="34" rx="4" fill="#6b4226"/>';
+  markup += tiers.map((d) => `<path d="${d}" fill="url(#ny-tg)" stroke="#0b4a28" stroke-width="1.5"/>`).join('');
+  markup += tiers
+    .map((d, i) =>
+      [0, 1, 2]
+        .map(
+          (k) =>
+            `<path d="M${160 - (i + 1) * 14 - k * 14} ${[80, 150, 230][i] + k * 14}Q160 ${[96, 166, 246][i] + k * 14} ${160 + (i + 1) * 14 + k * 14} ${[80, 150, 230][i] + k * 14}" stroke="#0b4a28" stroke-width="2" fill="none" opacity=".25"/>`,
+        )
+        .join(''),
+    )
+    .join('');
+  markup += garlands
+    .map(
+      (g) =>
+        `<path d="M${g[0]} ${g[1]}Q${g[2]} ${g[3]} ${g[4]} ${g[5]}" stroke="#ffd86b" stroke-width="6" stroke-dasharray="1.5 3" stroke-linecap="round" fill="none"/><path d="M${g[0]} ${g[1] + 6}Q${g[2]} ${g[3] + 6} ${g[4]} ${g[5] + 6}" stroke="#e8f1ff" stroke-width="4" stroke-dasharray="1 3" stroke-linecap="round" fill="none" opacity=".9"/><path d="M${g[0]} ${g[1] - 3}Q${g[2]} ${g[3] - 3} ${g[4]} ${g[5] - 3}" stroke="#2a2a2a" stroke-width="1" fill="none"/>`,
+    )
+    .join('');
+  markup += garlands
+    .map((g, gi) => {
+      const n = 7 + gi * 2;
+      return Array.from({ length: n }, (_, i) => {
+        const p = bezierPoint(g, (i + 0.5) / n);
+        const c = lightColors[(i + gi) % 5];
+        return `<circle class="${styles.lt}" cx="${p[0]}" cy="${p[1] - 3}" r="7" fill="${c}" opacity=".35" style="animation-delay:${(i % 5) * 0.3}s"/><circle class="${styles.lt}" cx="${p[0]}" cy="${p[1] - 3}" r="3.4" fill="${c}" style="animation-delay:${(i % 5) * 0.3}s"/>`;
+      }).join('');
+    })
+    .join('');
+  markup +=
+    '<rect x="100" y="314" width="34" height="26" rx="2" fill="#d83a3a"/><rect x="114" y="314" width="6" height="26" fill="#ffd86b"/><path d="M117 314c-10-10-12 0 0 0c12 0 10-10 0 0" fill="#ffd86b"/><rect x="188" y="320" width="30" height="20" rx="2" fill="#3f8cff"/><rect x="201" y="320" width="5" height="20" fill="#fff"/><path d="M203 320c-8-9-10 0 0 0c10 0 8-9 0 0" fill="#fff"/>';
+  markup += `<g filter="url(#ny-gl)" opacity=".8"><path d="${starPath(160, 18, 18, 8)}" fill="#ffe066"/></g><path d="${starPath(160, 18, 16, 7)}" fill="url(#ny-gd)" stroke="#fff3b0" stroke-width="1"/>`;
+  return markup;
+}
+
+/**
+ * Markup одного шарика.
+ *
+ * @param {number} index
+ * @returns {string}
+ */
+function buildOrnamentMarkup(index) {
+  const cap =
+    '<rect x="23" y="8" width="10" height="9" rx="2" fill="url(#ny-gd)"/><path d="M24 9c0-8 8-8 8 0" fill="none" stroke="#d9981a" stroke-width="1.6"/>';
+  const highlight =
+    '<ellipse cx="20" cy="27" rx="5" ry="8" fill="#fff" opacity=".4" transform="rotate(25 20 27)"/>';
+  const variants = [
+    `<svg viewBox="0 0 56 64">${cap}<circle cx="28" cy="40" r="22" fill="url(#ny-g1)"/><path d="M8 34Q28 44 48 34M7 44Q28 54 49 44" stroke="#fff" stroke-width="4" fill="none" opacity=".9"/><path d="M10 28Q28 36 46 28" stroke="#ffd86b" stroke-width="2.5" fill="none"/>${highlight}</svg>`,
+    `<svg viewBox="0 0 56 64">${cap}<circle cx="28" cy="40" r="22" fill="url(#ny-g2)"/>${[
+      [28, 26],
+      [16, 36],
+      [40, 36],
+      [28, 46],
+      [20, 52],
+      [36, 52],
+    ]
+      .map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="3.2" fill="#ffe28a"/>`)
+      .join('')}<path d="M28 33v14M21 40h14M23 35l10 10M33 35L23 45" stroke="#fff" stroke-width="1.6" opacity=".9"/>${highlight}</svg>`,
+    `<svg viewBox="0 0 56 64">${cap}<path d="M28 20C12 30 6 48 16 57Q28 65 40 57C50 48 44 30 28 20Z" fill="url(#ny-gd)"/><path d="M11 46Q28 55 45 46" stroke="#d83a3a" stroke-width="5" fill="none"/><path d="M13 38Q28 46 43 38" stroke="#fff" stroke-width="2" fill="none" opacity=".8"/><ellipse cx="21" cy="36" rx="3.5" ry="7" fill="#fff" opacity=".5" transform="rotate(20 21 36)"/></svg>`,
+    `<svg viewBox="0 0 56 64">${cap}<circle cx="28" cy="40" r="22" fill="url(#ny-g4)"/><path d="${starPath(28, 40, 12, 5)}" fill="url(#ny-gd)" stroke="#fff" stroke-width=".8"/><circle cx="28" cy="18" r="1" fill="#fff"/>${highlight}</svg>`,
+  ];
+  return variants[index % variants.length];
+}
+
+/**
+ * Экран новогодней ёлки: повесь шарики → открой подарок.
  *
  * @param {{ onBack: () => void, initialOpenGift?: boolean }} props
  */
@@ -63,35 +232,32 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
   );
 
   const [loading, setLoading] = useState(true);
-  const [stateInfo, setStateInfo] = useState(null);
-  const [phase, setPhase] = useState('not_started');
-  const [taps, setTaps] = useState(0);
-  const [tapsRequired, setTapsRequired] = useState(7);
-  const [hint, setHint] = useState('Загрузи новогоднее фото — и сможешь открыть подарок');
+  const [eventOpen, setEventOpen] = useState(true);
+  const [eventEnded, setEventEnded] = useState(false);
+  const [phase, setPhase] = useState('hang');
+  const [hung, setHung] = useState(0);
+  const [hungFlags, setHungFlags] = useState([false, false, false, false]);
+  const [pickedIndex, setPickedIndex] = useState(null);
+  const [hint, setHint] = useState(
+    'Хо-хо-хо! Нажми на шарик, чтобы повесить его на ёлку. Осталось повесить: 4 шарика',
+  );
   const [gift, setGift] = useState(null);
   const [giftImageUrl, setGiftImageUrl] = useState('');
   const [showCert, setShowCert] = useState(false);
-  const [wallItems, setWallItems] = useState([]);
-  const [thumbUrls, setThumbUrls] = useState({});
-  const [lightbox, setLightbox] = useState(null);
-  const [uploading, setUploading] = useState(false);
   const [opening, setOpening] = useState(false);
-  const [exporting, setExporting] = useState(false);
   const [errorCard, setErrorCard] = useState(null);
   const [noStock, setNoStock] = useState(false);
 
   const canvasRef = useRef(null);
-  const giftSvgRef = useRef(null);
-  const lidRef = useRef(null);
-  const raysRef = useRef(null);
-  const haloRef = useRef(null);
-  const leakRef = useRef(null);
-  const flashRef = useRef(null);
-  const fileRef = useRef(null);
+  const stageRef = useRef(null);
   const particlesRef = useRef([]);
   const snowRef = useRef([]);
   const blobUrlsRef = useRef([]);
-  const hitLockRef = useRef(false);
+  const giftPrefetchRef = useRef(null);
+  const lockRef = useRef(false);
+
+  const bgMarkup = useMemo(() => buildBackgroundMarkup(), []);
+  const treeMarkup = useMemo(() => buildTreeMarkup(), []);
 
   const rememberBlob = useCallback((url) => {
     if (url) blobUrlsRef.current.push(url);
@@ -101,121 +267,8 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
   useEffect(() => {
     return () => {
       blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      blobUrlsRef.current = [];
     };
-  }, []);
-
-  const loadGiftCard = useCallback(async () => {
-    const response = await getNyGift();
-    const data = response.data;
-    setGift(data);
-    try {
-      const url = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
-      setGiftImageUrl(url);
-    } catch {
-      setGiftImageUrl('');
-    }
-    return data;
-  }, [rememberBlob]);
-
-  const wallSeedRef = useRef('');
-
-  const loadWall = useCallback(async () => {
-    const collected = [];
-    const seen = new Set();
-    let cursor = 0;
-    let seed = wallSeedRef.current || undefined;
-    let hasMore = true;
-    let guard = 0;
-
-    while (hasMore && guard < 8) {
-      guard += 1;
-      const response = await getNyWall({
-        cursor,
-        limit: 100,
-        seed,
-      });
-      const data = response.data;
-      const pageItems = Array.isArray(data?.items) ? data.items : [];
-      seed = data?.seed || seed;
-      wallSeedRef.current = seed || '';
-      hasMore = Boolean(data?.has_more);
-      cursor = data?.cursor ?? cursor + pageItems.length;
-
-      for (const item of pageItems) {
-        if (seen.has(item.user_id)) continue;
-        seen.add(item.user_id);
-        collected.push(item);
-      }
-      // Сразу рисуем карточки-заглушки, не ждём blob'и.
-      setWallItems(collected.slice());
-
-      let pending = {};
-      let pendingCount = 0;
-      function flushThumbs() {
-        if (!pendingCount) return;
-        const chunk = pending;
-        pending = {};
-        pendingCount = 0;
-        setThumbUrls((prev) => ({ ...prev, ...chunk }));
-      }
-
-      await mapWithConcurrency(pageItems, 8, async (item) => {
-        try {
-          const url = rememberBlob(await fetchAuthedMediaUrl(item.thumb_url));
-          pending[item.user_id] = url;
-          pendingCount += 1;
-          if (pendingCount >= 8) flushThumbs();
-        } catch {
-          /* ignore */
-        }
-      });
-      flushThumbs();
-
-      if (!hasMore || pageItems.length === 0) break;
-    }
-  }, [rememberBlob]);
-
-  const bootstrap = useCallback(async () => {
-    setLoading(true);
-    setErrorCard(null);
-    try {
-      const response = await getNyState();
-      const data = response.data;
-      setStateInfo(data);
-      setTapsRequired(data.taps_required || 7);
-      const userState = data.user_state || 'not_started';
-      if (userState === 'gift_opened') {
-        setPhase('done');
-        setHint('');
-        // Стену грузим в фоне — не держим «Загрузка…» на 150 blob'ах.
-        void loadWall();
-        await loadGiftCard();
-        if (initialOpenGift) {
-          setShowCert(true);
-          window.__nyOpenGift = false;
-        }
-      } else if (userState === 'photo_uploaded') {
-        setPhase('photo_uploaded');
-        setHint(`Нажимай на подарок! Осталось нажать: ${data.taps_required || 7} раз`);
-        void loadWall();
-      } else {
-        setPhase('not_started');
-        setHint('Загрузи новогоднее фото — и сможешь открыть подарок');
-        void loadWall();
-      }
-    } catch (error) {
-      setErrorCard({
-        message: detailToMessage(error.response?.data?.detail, 'Не удалось загрузить ивент'),
-        retry: bootstrap,
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [initialOpenGift, loadGiftCard, loadWall]);
-
-  useEffect(() => {
-    void bootstrap();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -223,330 +276,321 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     if (!canvas) return undefined;
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
-    let frame = 0;
     let width = 0;
     let height = 0;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    let ro = null;
-
-    function size() {
+    let raf = 0;
+    snowRef.current = Array.from({ length: reduceMotion ? 0 : 40 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      r: 1 + Math.random() * 2.2,
+      v: 0.3 + Math.random() * 0.7,
+      p: Math.random() * 6,
+    }));
+    const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      width = Math.max(1, rect.width);
-      height = Math.max(1, rect.height);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = rect.width;
+      height = rect.height;
       canvas.width = width * dpr;
       canvas.height = height * dpr;
-      // setTransform(a, b, c, d, e, f) — нужны все 6 чисел, иначе Chromium падает с DOMMatrixInit.
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    }
-
-    size();
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(size);
-      ro.observe(canvas);
-    } else {
-      window.addEventListener('resize', size);
-    }
-
-    snowRef.current = reduceMotion
-      ? []
-      : Array.from({ length: 45 }, () => ({
-          x: Math.random() * 400,
-          y: Math.random() * 820,
-          r: 1 + Math.random() * 2.5,
-          v: 0.3 + Math.random() * 0.8,
-          p: Math.random() * 6,
-        }));
-
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    resize();
     function tick() {
       ctx.clearRect(0, 0, width, height);
       ctx.fillStyle = '#fff';
       ctx.globalAlpha = 0.75;
-      for (const flake of snowRef.current) {
-        flake.y += flake.v;
+      snowRef.current.forEach((flake) => {
+        flake.y += (flake.v / Math.max(height, 1)) * 1.2;
         flake.p += 0.02;
-        flake.x += Math.sin(flake.p) * 0.4;
-        if (flake.y > height + 5) {
-          flake.y = -5;
-          flake.x = Math.random() * width;
+        flake.x += Math.sin(flake.p) * 0.0008;
+        if (flake.y > 1.01) {
+          flake.y = -0.01;
+          flake.x = Math.random();
         }
         ctx.beginPath();
-        ctx.arc((flake.x * width) / 400, flake.y, flake.r, 0, 6.3);
+        ctx.arc(flake.x * width, flake.y * height, flake.r, 0, 6.3);
         ctx.fill();
-      }
-      for (const p of particlesRef.current) {
-        p.vy += p.g;
+      });
+      particlesRef.current.forEach((p) => {
+        p.vy += 0.22;
         p.x += p.vx;
         p.y += p.vy;
         p.vx *= 0.985;
-        p.life -= p.d;
+        p.l -= 0.012;
         p.r += 0.2;
-        ctx.globalAlpha = Math.max(p.life, 0);
+        ctx.globalAlpha = Math.max(p.l, 0);
         ctx.fillStyle = p.c;
         ctx.save();
         ctx.translate(p.x, p.y);
         ctx.rotate(p.r);
-        ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+        ctx.fillRect(-3, -2, 6, 4);
         ctx.restore();
-      }
-      particlesRef.current = particlesRef.current.filter((p) => p.life > 0 && p.y < height + 20);
-      frame = requestAnimationFrame(tick);
+      });
+      particlesRef.current = particlesRef.current.filter((p) => p.l > 0);
+      raf = requestAnimationFrame(tick);
     }
-    frame = requestAnimationFrame(tick);
+    raf = requestAnimationFrame(tick);
     return () => {
-      cancelAnimationFrame(frame);
-      if (ro) {
-        ro.disconnect();
-      } else {
-        window.removeEventListener('resize', size);
-      }
+      observer.disconnect();
+      cancelAnimationFrame(raf);
     };
   }, [reduceMotion]);
 
-  function burst(n, cx, cy, kind) {
+  /**
+   * Взрыв конфетти вокруг точки на stage.
+   *
+   * @param {number} n
+   * @param {number} x
+   * @param {number} y
+   */
+  function burst(n, x, y) {
     const cols = ['#ffd86b', '#ff5a5a', '#7be08a', '#fff', '#6ec6ff'];
     for (let i = 0; i < n; i += 1) {
       const a = Math.random() * 6.28;
-      const s = kind === 'spark' ? 2 + Math.random() * 4 : 4 + Math.random() * 9;
+      const s = 3 + Math.random() * 8;
       particlesRef.current.push({
-        x: cx,
-        y: cy,
+        x,
+        y,
         vx: Math.cos(a) * s,
-        vy: Math.sin(a) * s - (kind === 'spark' ? 1 : 5),
-        life: 1,
-        d: kind === 'spark' ? 0.03 : 0.008 + Math.random() * 0.01,
-        c: kind === 'spark' ? '#ffe28a' : cols[i % 5],
-        w: kind === 'spark' ? 2.5 : 5 + Math.random() * 5,
-        h: kind === 'spark' ? 2.5 : 3 + Math.random() * 4,
+        vy: Math.sin(a) * s - 4,
+        l: 1,
+        c: cols[i % 5],
         r: Math.random() * 6,
-        g: kind === 'spark' ? 0.12 : 0.22,
       });
     }
   }
 
-  function stageCenter() {
-    const stage = document.getElementById('ny-stage');
-    const canvas = canvasRef.current;
-    if (!stage || !canvas) return [160, 200];
-    const a = stage.getBoundingClientRect();
-    const b = canvas.getBoundingClientRect();
-    return [a.left - b.left + a.width / 2, a.top - b.top + a.height / 2];
+  /**
+   * Ранний резерв сертификата.
+   *
+   * @returns {Promise<object>}
+   */
+  function ensureGiftPrefetch() {
+    const existing = giftPrefetchRef.current;
+    if (existing?.promise) return existing.promise;
+    const entry = { promise: null, data: null, imageUrl: '', error: null };
+    entry.promise = (async () => {
+      const response = await reserveNyGift();
+      entry.data = response.data;
+      try {
+        entry.imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
+      } catch {
+        entry.imageUrl = '';
+      }
+      return entry.data;
+    })().catch((error) => {
+      entry.error = error;
+      giftPrefetchRef.current = null;
+      throw error;
+    });
+    giftPrefetchRef.current = entry;
+    return entry.promise;
   }
 
-  async function handleUpload(file) {
-    if (!file) return;
-    const ok = window.confirm('Твоё фото увидят коллеги в приложении. Продолжить?');
-    if (!ok) return;
-    setUploading(true);
-    setErrorCard(null);
-    try {
-      const compressed = await compressImageForNyUpload(file);
-      await uploadNyPhoto(compressed);
-      setPhase('photo_uploaded');
-      setTaps(0);
-      setHint(`Нажимай на подарок! Осталось нажать: ${tapsRequired} раз`);
-      void loadWall();
-      showAlert('Фото загружено! Нажимай на подарок.', 'success');
-    } catch (error) {
-      const detail = error.response?.data?.detail || 'Не удалось загрузить фото';
-      showAlert(typeof detail === 'string' ? detail : 'Не удалось загрузить фото', 'error');
-    } finally {
-      setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
-    }
-  }
-
-  async function playOpenAnimation(cx, cy, giftData) {
-    setPhase('opening');
-    setHint('Ура! Подарок открывается…');
-    const flash = flashRef.current;
-    const lid = lidRef.current;
-    const giftSvg = giftSvgRef.current;
-    const rays = raysRef.current;
-    if (flash) {
-      flash.animate([{ opacity: 0 }, { opacity: 0.95, offset: 0.15 }, { opacity: 0 }], {
-        duration: 700,
-      });
-    }
-    if (lid) {
-      lid.animate(
-        [
-          { transform: 'translate(0,0) rotate(0)', opacity: 1 },
-          { transform: 'translate(30px,-330px) rotate(28deg)', opacity: 0 },
-        ],
-        { duration: 900, easing: 'cubic-bezier(.2,.8,.3,1)', fill: 'forwards' },
-      );
-    }
-    if (giftSvg) {
-      giftSvg.animate(
-        [{ transform: 'scale(1)' }, { transform: 'scale(1.15,.85)', offset: 0.2 }, { transform: 'scale(1)' }],
-        { duration: 500 },
-      );
-    }
-    if (rays) {
-      rays.animate(
-        [
-          { opacity: 0, transform: 'rotate(0) scale(.3)' },
-          { opacity: 0.9, offset: 0.3 },
-          { opacity: 0.55, transform: 'rotate(80deg) scale(1)' },
-        ],
-        { duration: 4000, fill: 'forwards', easing: 'ease-out' },
-      );
-    }
-    if (haloRef.current) haloRef.current.style.opacity = '1';
-    burst(110, cx, cy - 30, 'conf');
-    burst(40, cx, cy - 30, 'spark');
-    setTimeout(() => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      burst(60, canvas.clientWidth * 0.2, canvas.clientHeight * 0.5, 'conf');
-      burst(60, canvas.clientWidth * 0.8, canvas.clientHeight * 0.5, 'conf');
-    }, 350);
-
+  /**
+   * Восстанавливает уже полученный подарок.
+   *
+   * @param {object} giftData
+   * @param {string} [imageUrl]
+   */
+  function restoreOpened(giftData, imageUrl = '') {
     setGift(giftData);
-    try {
-      const url = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
-      setGiftImageUrl(url);
-    } catch {
-      setGiftImageUrl('');
-    }
+    if (imageUrl) setGiftImageUrl(imageUrl);
+    setHung(ORNAMENTS_REQUIRED);
+    setHungFlags([true, true, true, true]);
+    setPhase('gift_opened');
+    setHint(`Ты уже получил свой подарок${giftData?.nominal ? `: ${giftData.nominal}` : ''}. Он сохранён в профиле!`);
+  }
 
+  useEffect(() => {
+    let cancelled = false;
+    async function boot() {
+      setLoading(true);
+      try {
+        const stateRes = await getNyState();
+        if (cancelled) return;
+        const data = stateRes.data || {};
+        setEventOpen(Boolean(data.is_active));
+        setEventEnded(Boolean(data.event_ended));
+        const userState = data.user_state;
+
+        if (userState === 'gift_opened' || userState === 'gift_reserved') {
+          try {
+            const giftRes = await getNyGift();
+            if (cancelled) return;
+            let imageUrl = '';
+            try {
+              imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
+            } catch {
+              imageUrl = '';
+            }
+            if (userState === 'gift_opened') {
+              restoreOpened(giftRes.data, imageUrl);
+              if (initialOpenGift) setShowCert(true);
+            } else {
+              setGift(giftRes.data);
+              if (imageUrl) setGiftImageUrl(imageUrl);
+              giftPrefetchRef.current = {
+                promise: Promise.resolve(giftRes.data),
+                data: giftRes.data,
+                imageUrl,
+                error: null,
+              };
+              setPhase('hang');
+              setHint(
+                'Хо-хо-хо! Нажми на шарик, чтобы повесить его на ёлку. Осталось повесить: 4 шарика',
+              );
+            }
+          } catch {
+            if (!data.is_active && data.event_ended) {
+              setHint('Акция завершена');
+            }
+          }
+        } else if (!data.is_active) {
+          setHint(data.event_ended ? 'Акция завершена' : 'Ивент пока недоступен');
+        } else {
+          setPhase('hang');
+          setHint(
+            'Хо-хо-хо! Нажми на шарик, чтобы повесить его на ёлку. Осталось повесить: 4 шарика',
+          );
+          void ensureGiftPrefetch().catch(() => {});
+        }
+      } catch {
+        if (!cancelled) showAlert('Не удалось загрузить ивент', 'error');
+      } finally {
+        if (!cancelled) setLoading(false);
+        window.__nyOpenGift = false;
+      }
+    }
+    void boot();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /**
+   * Показ карточки сертификата.
+   *
+   * @param {object} giftData
+   * @param {string} [imageUrl]
+   */
+  function revealGiftCard(giftData, imageUrl) {
+    setGift(giftData);
+    if (imageUrl) setGiftImageUrl(imageUrl);
     setTimeout(() => {
       setShowCert(true);
       setPhase('gift_opened');
       setHint('Это твой подарок! Он сохранён в профиле');
-      if (giftSvg) {
-        giftSvg.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 600, fill: 'forwards' });
-      }
-    }, 800);
+    }, 650);
   }
 
-  async function requestGift(cx, cy) {
+  /**
+   * Открытие выбранного шарика → выдача сертификата.
+   *
+   * @param {number} index
+   */
+  async function openBall(index) {
+    if (lockRef.current || opening) return;
+    lockRef.current = true;
     setOpening(true);
     setErrorCard(null);
-    setHint('Ура! Подарок открывается…');
-    const giftSvg = giftSvgRef.current;
-    if (giftSvg && !reduceMotion) {
-      giftSvg.animate(
-        [
-          { transform: 'scale(1)' },
-          { transform: 'scale(1.08,0.9) rotate(-4deg)', offset: 0.3 },
-          { transform: 'scale(0.96,1.04) rotate(4deg)', offset: 0.7 },
-          { transform: 'scale(1)' },
-        ],
-        { duration: 600, iterations: 1 },
-      );
+    setPickedIndex(index);
+    setPhase('opening');
+    setHint('Ура! Шарик открывается…');
+
+    const stage = stageRef.current;
+    const ballEl = stage?.querySelector(`[data-ball="${index}"]`);
+    if (ballEl && stage) {
+      const br = ballEl.getBoundingClientRect();
+      const sr = stage.getBoundingClientRect();
+      burst(90, br.left - sr.left + 25, br.top - sr.top + 25);
+      if (!reduceMotion) {
+        ballEl.animate(
+          [{ transform: 'scale(1)' }, { transform: 'scale(1.5)' }, { transform: 'scale(0)', opacity: 0 }],
+          { duration: 600, fill: 'forwards', easing: 'ease-in' },
+        );
+      }
     }
+
     try {
-      const response = await openNyGift();
-      await playOpenAnimation(cx, cy, response.data);
+      const prefetch = giftPrefetchRef.current;
+      let giftData = prefetch?.data || null;
+      let imageUrl = prefetch?.imageUrl || '';
+      if (!giftData) {
+        giftData = await ensureGiftPrefetch();
+        imageUrl = giftPrefetchRef.current?.imageUrl || '';
+      }
+      void openNyGift().catch(() => {});
+      if (!imageUrl) {
+        try {
+          imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
+        } catch {
+          imageUrl = '';
+        }
+      }
+      revealGiftCard(giftData, imageUrl);
     } catch (error) {
       const detail = error.response?.data?.detail;
       const code = detail?.code || (typeof detail === 'object' ? detail.code : null);
       if (error.response?.status === 409 && (code === 'NO_STOCK' || String(detail).includes('закончились'))) {
         setNoStock(true);
         setPhase('done');
-        setHint('Подарки закончились. Твоё фото останется на стене коллег');
-        void loadWall();
+        setHint('Подарки закончились. Спасибо за участие!');
       } else {
         setErrorCard({
           message: detailToMessage(detail, 'Не удалось открыть подарок. Попробуй ещё раз.'),
-          retry: () => requestGift(cx, cy),
+          retry: () => {
+            setErrorCard(null);
+            setPickedIndex(null);
+            setPhase('pick');
+            setHint('Красота! Теперь нажми на любой шарик — внутри подарок!');
+            lockRef.current = false;
+          },
         });
-        setPhase('photo_uploaded');
-        setHint(`Нажимай на подарок! Осталось нажать: 1 ${pluralRaz(1)}`);
-        setTaps(Math.max(0, tapsRequired - 1));
+        setPhase('pick');
+        giftPrefetchRef.current = null;
       }
     } finally {
       setOpening(false);
-      hitLockRef.current = false;
+      lockRef.current = false;
     }
   }
 
-  function handleHit() {
-    if (phase !== 'photo_uploaded' || hitLockRef.current || opening) return;
-    const next = taps + 1;
-    setTaps(next);
-    const ratio = next / tapsRequired;
-    const [cx, cy] = stageCenter();
-    if (haloRef.current) haloRef.current.style.opacity = String(ratio * 0.9);
-    if (leakRef.current) leakRef.current.setAttribute('opacity', String(ratio));
-    if (navigator.vibrate) navigator.vibrate(next < tapsRequired ? 15 + next * 8 : 80);
+  /**
+   * Тап по шарику: повесить или открыть.
+   *
+   * @param {number} index
+   */
+  function handleBallTap(index) {
+    if (!eventOpen && phase !== 'gift_opened') return;
+    if (phase === 'gift_opened' || phase === 'done' || phase === 'opening') return;
+    if (opening || lockRef.current) return;
 
-    const giftSvg = giftSvgRef.current;
-    if (next < tapsRequired) {
-      const amp = 4 + next * 3;
-      if (giftSvg) {
-        giftSvg.getAnimations?.().forEach((a) => a.cancel());
-        giftSvg.animate(
-          [
-            { transform: 'scale(1)' },
-            {
-              transform: `scale(${1.08 + ratio * 0.05},${0.88 - ratio * 0.04}) rotate(${-amp / 2}deg)`,
-              offset: 0.25,
-            },
-            { transform: `scale(.97,1.04) rotate(${amp / 2}deg)`, offset: 0.5 },
-            { transform: `translateX(${amp / 3}px) rotate(${-amp / 4}deg)`, offset: 0.75 },
-            { transform: 'scale(1)' },
-          ],
-          { duration: 420 + next * 20, easing: 'ease-out' },
-        );
+    if (phase === 'hang') {
+      if (hungFlags[index]) return;
+      const nextHung = hung + 1;
+      const nextFlags = hungFlags.slice();
+      nextFlags[index] = true;
+      setHungFlags(nextFlags);
+      setHung(nextHung);
+      if (nextHung < ORNAMENTS_REQUIRED) {
+        const left = ORNAMENTS_REQUIRED - nextHung;
+        setHint(`Отлично! Осталось повесить: ${left} ${pluralBall(left)}`);
+        if (nextHung >= 2) void ensureGiftPrefetch().catch(() => {});
+      } else {
+        setPhase('pick');
+        setHint('Красота! Теперь нажми на любой шарик — внутри подарок!');
+        void ensureGiftPrefetch().catch(() => {});
       }
-      burst(8 + next * 3, cx, cy - 20, 'spark');
-      const left = tapsRequired - next;
-      setHint(
-        left === tapsRequired - 1
-          ? `Нажимай на подарок! Осталось нажать: ${left} ${pluralRaz(left)}`
-          : `Отлично! Осталось нажать: ${left} ${pluralRaz(left)}`,
-      );
       return;
     }
 
-    hitLockRef.current = true;
-    void requestGift(cx, cy);
-  }
-
-  async function openLightbox(item) {
-    try {
-      const url = rememberBlob(await fetchAuthedMediaUrl(item.photo_url));
-      setLightbox({ ...item, fullUrl: url });
-    } catch {
-      showAlert('Не удалось открыть фото', 'error');
-    }
-  }
-
-  async function exportWallPng() {
-    if (!wallItems.length) {
-      showAlert('Пока нет фото для сохранения', 'error');
-      return;
-    }
-    setExporting(true);
-    try {
-      const exportThumbs = { ...thumbUrls };
-      const missing = wallItems.filter((item) => !exportThumbs[item.user_id] && item.thumb_url);
-      await mapWithConcurrency(missing, 8, async (item) => {
-        try {
-          const url = rememberBlob(await fetchAuthedMediaUrl(item.thumb_url));
-          exportThumbs[item.user_id] = url;
-          setThumbUrls((prev) => (prev[item.user_id] ? prev : { ...prev, [item.user_id]: url }));
-        } catch {
-          /* ignore */
-        }
-      });
-
-      // Плотная раскладка без minBoard — холст по содержимому, не «пустое поле».
-      const layout = layoutNyWall(wallItems, {
-        cardW: wallItems.length <= 12 ? 132 : 104,
-        cardH: wallItems.length <= 12 ? 164 : 128,
-        gap: wallItems.length <= 12 ? 20 : 14,
-        pad: 36,
-      });
-      const blob = await renderNyWallPng(layout, exportThumbs, { title: 'Фото коллег' });
-      downloadBlobFile(blob, 'novogodnyaya-stena.png');
-      showAlert('Стена сохранена на устройство', 'success');
-    } catch (error) {
-      showAlert(error?.message || 'Не удалось сохранить стену', 'error');
-    } finally {
-      setExporting(false);
+    if (phase === 'pick') {
+      void openBall(index);
     }
   }
 
@@ -576,234 +620,150 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     );
   }
 
-  const rootClass = [
-    styles.page,
-    phase === 'photo_uploaded' || phase === 'opening' ? styles.ready : '',
-    phase === 'gift_opened' || phase === 'done' ? styles.opened : '',
-    phase === 'done' ? styles.done : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  const stepIndex =
-    phase === 'not_started' ? 0 : phase === 'photo_uploaded' || phase === 'opening' ? 1 : 2;
-
-  const boardInteractive = phase === 'done';
+  const canPlay = eventOpen || phase === 'gift_opened';
 
   return (
-    <div className={rootClass} id="ny-root">
+    <div className={styles.page}>
       <button type="button" className={styles.back} onClick={onBack} aria-label="Назад">
         ‹
       </button>
-      {boardInteractive ? (
-        <button
-          type="button"
-          className={styles.exportBtn}
-          onClick={() => void exportWallPng()}
-          disabled={exporting}
-          aria-label="Сохранить стену"
-          title="Сохранить стену на устройство"
-        >
-          {exporting ? '…' : '⇩'}
+      <h2 className={styles.title}>Новогодняя ёлка</h2>
+
+      {phase === 'gift_opened' && gift ? (
+        <button type="button" className={styles.mine} onClick={() => setShowCert(true)}>
+          🎁 Мой подарок
         </button>
       ) : null}
-      <div className={styles.title}>
-        <h2>{phase === 'done' ? 'Фото коллег' : 'Новогодний подарок'}</h2>
-        {phase !== 'done' && hint ? <p>{hint}</p> : null}
-      </div>
 
-      <NyMindBoard
-        items={wallItems}
-        thumbUrls={thumbUrls}
-        interactive={boardInteractive}
-        onPhotoClick={(item) => void openLightbox(item)}
+      <svg
+        className={styles.bg}
+        viewBox="0 0 400 820"
+        preserveAspectRatio="xMidYMax slice"
+        aria-hidden="true"
+        dangerouslySetInnerHTML={{ __html: bgMarkup }}
       />
 
-      <div
-        className={`${styles.lb}${lightbox ? ` ${styles.lbOn}` : ''}`}
-        onClick={() => setLightbox(null)}
-        role="presentation"
-      >
-        {lightbox ? (
-          <div className={styles.lbCard} onClick={(e) => e.stopPropagation()} role="dialog">
-            <button
-              type="button"
-              className={styles.lbClose}
-              onClick={() => setLightbox(null)}
-              aria-label="Закрыть"
-            >
-              ×
-            </button>
-            <img src={lightbox.fullUrl} alt="" />
-            <span>{lightbox.display_name}</span>
-          </div>
-        ) : null}
-      </div>
-
-      <button
-        type="button"
-        className={`${styles.btn} ${styles.mygift}`}
-        onClick={() => {
-          if (noStock) {
-            showAlert('Подарок не был выдан — сертификаты закончились', 'error');
-            return;
-          }
-          setShowCert(true);
-        }}
-      >
-        🎁 Мой подарок
-      </button>
-
-      <div className={styles.stage} id="ny-stage">
-        <div className={styles.rays} ref={raysRef} />
-        <div className={styles.tapme}>
-          👆<span>Нажимай!</span>
-        </div>
-        <div className={styles.halo} ref={haloRef} />
+      <div className={styles.stage} ref={stageRef} id="ny-stage">
         <svg
-          className={styles.giftSvg}
-          ref={giftSvgRef}
-          viewBox="0 0 240 240"
-          role="button"
-          aria-label="Подарок"
-          onPointerDown={handleHit}
-        >
-          <defs>
-            <linearGradient id="ny-rd" x1="0" x2="1">
-              <stop offset="0" stopColor="#a81f2b" />
-              <stop offset=".5" stopColor="#e8484a" />
-              <stop offset="1" stopColor="#9c1a26" />
-            </linearGradient>
-            <linearGradient id="ny-rl" x1="0" x2="1">
-              <stop offset="0" stopColor="#c22d36" />
-              <stop offset=".5" stopColor="#ff6a62" />
-              <stop offset="1" stopColor="#b52530" />
-            </linearGradient>
-            <linearGradient id="ny-gd" x1="0" x2="1">
-              <stop offset="0" stopColor="#e0a21f" />
-              <stop offset=".5" stopColor="#fff0a0" />
-              <stop offset="1" stopColor="#d9981a" />
-            </linearGradient>
-          </defs>
-          <ellipse cx="120" cy="224" rx="92" ry="11" fill="#0007" />
-          <rect x="42" y="112" width="156" height="108" rx="10" fill="url(#ny-rd)" />
-          <rect x="108" y="112" width="24" height="108" fill="url(#ny-gd)" />
-          <rect
-            ref={leakRef}
-            x="46"
-            y="108"
-            width="148"
-            height="10"
-            fill="#fff3b0"
-            opacity="0"
-          />
-          <g ref={lidRef}>
-            <rect x="30" y="76" width="180" height="40" rx="9" fill="url(#ny-rl)" />
-            <rect x="108" y="76" width="24" height="40" fill="url(#ny-gd)" />
-            <path d="M120 76C84 24 52 52 120 76Z" fill="url(#ny-gd)" />
-            <path d="M120 76C156 24 188 52 120 76Z" fill="url(#ny-gd)" />
-            <path d="M120 76C96 44 78 54 120 76Z" fill="#c98712" opacity=".5" />
-            <circle cx="120" cy="74" r="9" fill="url(#ny-gd)" />
-            <rect x="36" y="80" width="168" height="5" rx="3" fill="#fff" opacity=".25" />
-          </g>
-        </svg>
+          className={styles.tree}
+          viewBox="0 0 320 400"
+          aria-hidden="true"
+          dangerouslySetInnerHTML={{ __html: treeMarkup }}
+        />
+        {Array.from({ length: ORNAMENTS_REQUIRED }, (_, index) => {
+          const isHung = hungFlags[index];
+          const hungOrder = hungFlags.reduce((acc, flag, i) => {
+            if (flag) acc.push(i);
+            return acc;
+          }, []);
+          const slotIndex = hungOrder.indexOf(index);
+          const pos = isHung && slotIndex >= 0 ? SLOT_XY[slotIndex] : [TRAY_X[index], 368];
+          const classNames = [
+            styles.ball,
+            !isHung && phase === 'hang' ? styles.tray : '',
+            isHung && phase === 'pick' ? styles.ready : '',
+            pickedIndex !== null &&
+            pickedIndex !== index &&
+            (phase === 'opening' || phase === 'gift_opened')
+              ? styles.dim
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          return (
+            <button
+              key={index}
+              type="button"
+              data-ball={index}
+              className={classNames}
+              style={{
+                left: `${pos[0]}px`,
+                top: `${pos[1]}px`,
+                '--d': `${index * 0.25}s`,
+              }}
+              aria-label={`Шарик ${index + 1}`}
+              disabled={!canPlay || phase === 'opening' || phase === 'done'}
+              onClick={() => handleBallTap(index)}
+              dangerouslySetInnerHTML={{ __html: buildOrnamentMarkup(index) }}
+            />
+          );
+        })}
       </div>
 
-      {showCert && gift ? (
-        <div className={styles.cert}>
-          <span className={styles.certClose} onClick={() => setShowCert(false)} role="button">
-            ×
-          </span>
-          <small>{gift.title || 'Твой подарок'}</small>
-          {gift.nominal ? <h3>{gift.nominal}</h3> : <h3>Сертификат</h3>}
-          {giftImageUrl ? <img className={styles.certImg} src={giftImageUrl} alt="Сертификат" /> : null}
-          <button
-            type="button"
-            className={styles.cbtn}
-            onClick={() => gift.link_url && openExternalLink(gift.link_url)}
-          >
-            Открыть сертификат
-          </button>
-          <button type="button" className={`${styles.cbtn} ${styles.cbtnSecondary}`} onClick={saveGiftImage}>
-            Сохранить картинку
-          </button>
-          <button type="button" className={`${styles.cbtn} ${styles.cbtnSecondary}`} onClick={copyLink}>
-            Скопировать ссылку
-          </button>
-          {phase === 'gift_opened' ? (
-            <button
-              type="button"
-              className={`${styles.cbtn} ${styles.cbtnSecondary}`}
-              onClick={async () => {
-                setShowCert(false);
-                setPhase('done');
-                setHint('');
-                void loadWall();
-              }}
-            >
-              Смотреть стену фото
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className={styles.bottom}>
-        <ol className={styles.steps}>
-          <li className={stepIndex === 0 ? styles.stepOn : ''}>
-            <b>1</b>Загрузи новогоднее фото
-          </li>
-          <li className={stepIndex === 1 ? styles.stepOn : ''}>
-            <b>2</b>Нажимай на подарок {tapsRequired} раз
-          </li>
-          <li className={stepIndex === 2 ? styles.stepOn : ''}>
-            <b>3</b>Получи подарок
-          </li>
-        </ol>
-        <div className={styles.pips}>
-          {Array.from({ length: Math.max(1, Math.min(Number(tapsRequired) || 7, 50)) }, (_, i) => (
-            <u key={i} className={`${styles.pip}${i < taps ? ` ${styles.pipFilled}` : ''}`} />
-          ))}
-        </div>
-        {phase === 'not_started' ? (
-          <button
-            type="button"
-            className={styles.btn}
-            disabled={uploading || loading}
-            onClick={() => fileRef.current?.click()}
-          >
-            {uploading ? 'Загрузка…' : 'Загрузить фото'}
-          </button>
-        ) : null}
-        {noStock ? (
-          <button type="button" className={styles.btn} onClick={() => setPhase('done')}>
-            Смотреть стену фото
-          </button>
-        ) : null}
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          hidden
-          onChange={(e) => handleUpload(e.target.files?.[0])}
-        />
+      <div className={styles.santa}>
+        <span className={styles.santaFace} aria-hidden="true">
+          🎅
+        </span>
+        <p>{hint}</p>
       </div>
 
       <canvas className={styles.snow} ref={canvasRef} />
-      <div className={styles.flash} ref={flashRef} />
+
+      {showCert && gift ? (
+        <div className={styles.cert}>
+          <button type="button" className={styles.x} onClick={() => setShowCert(false)} aria-label="Закрыть">
+            ×
+          </button>
+          <div className={styles.cc}>
+            <small>{gift.title || 'Твой подарок — сертификат'}</small>
+            <h3>{gift.nominal || 'Подарок'}</h3>
+            {gift.original_filename ? <em>{gift.original_filename}</em> : null}
+            {giftImageUrl ? <img className={styles.certImg} src={giftImageUrl} alt="Сертификат" /> : null}
+            <button
+              type="button"
+              className={styles.cb}
+              onClick={() => gift.link_url && openExternalLink(gift.link_url)}
+            >
+              Открыть сертификат
+            </button>
+            <button type="button" className={`${styles.cb} ${styles.cbSecondary}`} onClick={saveGiftImage}>
+              Сохранить картинку
+            </button>
+            <button type="button" className={`${styles.cb} ${styles.cbSecondary}`} onClick={copyLink}>
+              Скопировать ссылку
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {errorCard ? (
-        <div className={styles.errorBox}>
-          <p>{errorCard.message}</p>
-          <button type="button" className={styles.btn} onClick={() => errorCard.retry?.()}>
-            Повторить
-          </button>
+        <div className={styles.overlay}>
+          <div className={styles.overlayCard}>
+            <p>{errorCard.message}</p>
+            <button type="button" onClick={() => errorCard.retry?.()}>
+              Повторить
+            </button>
+          </div>
         </div>
       ) : null}
 
       {loading ? (
-        <div className={styles.errorBox}>
-          <p>Загрузка…</p>
+        <div className={styles.overlay}>
+          <div className={styles.overlayCard}>
+            <p>Загрузка…</p>
+          </div>
+        </div>
+      ) : null}
+
+      {!loading && !eventOpen && phase !== 'gift_opened' ? (
+        <div className={styles.overlay}>
+          <div className={styles.overlayCard}>
+            <p>{eventEnded || noStock ? hint : 'Ивент пока недоступен'}</p>
+            <button type="button" onClick={onBack}>
+              На главную
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {!loading && noStock && phase === 'done' ? (
+        <div className={styles.overlay}>
+          <div className={styles.overlayCard}>
+            <p>{hint}</p>
+            <button type="button" onClick={onBack}>
+              На главную
+            </button>
+          </div>
         </div>
       ) : null}
     </div>

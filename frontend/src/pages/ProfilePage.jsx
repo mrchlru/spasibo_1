@@ -85,7 +85,7 @@ function ProfilePage({ user, telegramPhotoUrl, onNavigate, onPurchaseSuccess, re
       >
         <span className={styles.referralBannerTitle}>🎁 Мои подарки</span>
         <span className={styles.referralBannerText}>
-          Новогодний подарок и стена фото коллег
+          Новогодняя ёлка и сертификат
         </span>
       </button>
 

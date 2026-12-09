@@ -550,7 +550,7 @@ class NyCertificate(Base):
 
 
 class NyParticipant(Base):
-    """Участник ивента: фото и выданный сертификат."""
+    """Участник ивента: выданный сертификат (фото опционально, устаревшее)."""
 
     __tablename__ = "ny_participants"
 
@@ -558,12 +558,12 @@ class NyParticipant(Base):
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True
     )
-    photo_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    photo_key: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     photo_thumb_key: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     photo_status: Mapped[str] = mapped_column(
-        String(20), default="visible", server_default="visible", nullable=False
+        String(20), default="none", server_default="none", nullable=False
     )
-    photo_uploaded_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    photo_uploaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     gift_opened_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     certificate_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("ny_certificates.id", ondelete="SET NULL"), nullable=True, unique=True

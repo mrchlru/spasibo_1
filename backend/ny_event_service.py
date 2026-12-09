@@ -16,6 +16,7 @@ from sqlalchemy import Select, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import models
+from database import AsyncSessionLocal
 from object_storage import (
     build_public_url,
     delete_object_key,
@@ -135,19 +136,16 @@ def is_event_window_open(settings: models.NyEventSettings, *, now: datetime | No
 
 def resolve_user_state(participant: models.NyParticipant | None) -> str:
     """Состояние пользователя для клиента."""
-    if participant is None:
-        return "not_started"
-    if participant.gift_opened_at and participant.certificate_id:
+    if participant is not None and participant.gift_opened_at and participant.certificate_id:
         return "gift_opened"
-    return "photo_uploaded"
+    if participant is not None and participant.certificate_id:
+        return "gift_reserved"
+    return "eligible"
 
 
-async def count_visible_participants(db: AsyncSession) -> int:
-    result = await db.execute(
-        select(func.count())
-        .select_from(models.NyParticipant)
-        .where(models.NyParticipant.photo_status == "visible")
-    )
+async def count_participants(db: AsyncSession) -> int:
+    """Число участников ивента (получили или зарезервировали подарок)."""
+    result = await db.execute(select(func.count()).select_from(models.NyParticipant))
     return int(result.scalar_one() or 0)
 
 
@@ -156,6 +154,23 @@ async def get_participant(db: AsyncSession, user_id: int) -> models.NyParticipan
         select(models.NyParticipant).where(models.NyParticipant.user_id == user_id)
     )
     return result.scalar_one_or_none()
+
+
+async def _ensure_participant(db: AsyncSession, user_id: int) -> models.NyParticipant:
+    """Создаёт запись участника без фото, если её ещё нет."""
+    participant = await get_participant(db, user_id)
+    if participant is not None:
+        return participant
+    participant = models.NyParticipant(
+        user_id=user_id,
+        photo_key=None,
+        photo_thumb_key=None,
+        photo_status="none",
+        photo_uploaded_at=None,
+    )
+    db.add(participant)
+    await db.flush()
+    return participant
 
 
 async def build_state_payload(db: AsyncSession, user: models.User) -> dict[str, Any]:
@@ -167,24 +182,27 @@ async def build_state_payload(db: AsyncSession, user: models.User) -> dict[str, 
     event_ended = bool(settings.ends_at and _utcnow() > settings.ends_at)
     await _write_log(db, user_id=user.id, event_type="open_screen", payload={"state": user_state})
     await db.commit()
+    if user_state == "gift_opened":
+        subtitle = "Твой подарок уже в профиле"
+    elif event_ended:
+        subtitle = "Акция завершена"
+    else:
+        subtitle = "Укрась ёлку и открой подарок"
     return {
         "is_active": event_open,
         "event_ended": event_ended and not event_open,
         "starts_at": settings.starts_at,
         "ends_at": settings.ends_at,
         "taps_required": settings.taps_required,
-        "photo_moderation_required": settings.photo_moderation_required,
+        "ornaments_required": 4,
+        "photo_moderation_required": False,
         "user_state": user_state,
-        "participants_count": await count_visible_participants(db),
-        "has_photo": participant is not None,
+        "participants_count": await count_participants(db),
+        "has_photo": bool(participant and participant.photo_key),
         "photo_status": participant.photo_status if participant else None,
         "gift_opened_at": participant.gift_opened_at if participant else None,
         "banner_visible": event_open or user_state == "gift_opened" or event_ended,
-        "banner_subtitle": (
-            "Смотри фото всех коллег"
-            if user_state == "gift_opened" or event_ended
-            else "Загрузи фото с ёлкой и открой подарок"
-        ),
+        "banner_subtitle": subtitle,
     }
 
 
@@ -319,39 +337,8 @@ def serialize_gift(cert: models.NyCertificate) -> dict[str, Any]:
     }
 
 
-async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> dict[str, Any]:
-    """Атомарно выдаёт сертификат после загрузки фото (идемпотентно)."""
-    ny_gift_rate_limiter.check_or_raise(rate_key)
-    settings = await get_or_create_settings(db)
-    if not is_event_window_open(settings):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
-
-    participant = await get_participant(db, user.id)
-    if participant is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Сначала загрузите новогоднее фото",
-        )
-
-    if participant.gift_opened_at and participant.certificate_id:
-        cert = await db.get(models.NyCertificate, participant.certificate_id)
-        if cert is None:
-            cert = await _fetch_certificate_for_user(db, user.id)
-        if cert is None:
-            raise HTTPException(status_code=500, detail="Подарок не найден")
-        return serialize_gift(cert)
-
-    existing = await _fetch_certificate_for_user(db, user.id)
-    if existing is not None:
-        first_open = participant.gift_opened_at is None
-        participant.certificate_id = existing.id
-        participant.gift_opened_at = existing.issued_at or _utcnow()
-        await db.commit()
-        if first_open:
-            await _deliver_gift_notifications(db, user, existing)
-        return serialize_gift(existing)
-
-    # Атомарная выдача через SKIP LOCKED (PostgreSQL).
+async def _claim_available_certificate(db: AsyncSession, user_id: int) -> int | None:
+    """Атомарно забирает случайный available-сертификат → issued. Повторно не выдаётся."""
     result = await db.execute(
         text(
             """
@@ -371,10 +358,113 @@ async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> di
             RETURNING id
             """
         ),
-        {"uid": user.id},
+        {"uid": user_id},
     )
     row = result.first()
-    if row is None:
+    return int(row[0]) if row else None
+
+
+def _schedule_gift_notifications(user_id: int, certificate_id: int) -> None:
+    """Шлёт уведомления в фоне — не блокирует ответ клиенту."""
+    import asyncio
+
+    asyncio.create_task(_deliver_gift_notifications_detached(user_id, certificate_id))
+
+
+async def _deliver_gift_notifications_detached(user_id: int, certificate_id: int) -> None:
+    """Отдельная сессия БД для фоновой доставки уведомлений."""
+    try:
+        async with AsyncSessionLocal() as db:
+            user = await db.get(models.User, user_id)
+            cert = await db.get(models.NyCertificate, certificate_id)
+            if user is None or cert is None:
+                return
+            await _deliver_gift_notifications(db, user, cert)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "NY gift background notify failed user=%s cert=%s: %s",
+            user_id,
+            certificate_id,
+            exc,
+        )
+
+
+async def reserve_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> dict[str, Any]:
+    """Резервирует сертификат заранее (выпадает из банка), без открытия и без уведомлений."""
+    ny_gift_rate_limiter.check_or_raise(rate_key)
+    settings = await get_or_create_settings(db)
+    if not is_event_window_open(settings):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
+
+    participant = await _ensure_participant(db, user.id)
+
+    if participant.certificate_id:
+        cert = await db.get(models.NyCertificate, participant.certificate_id)
+        if cert is not None:
+            return serialize_gift(cert)
+
+    existing = await _fetch_certificate_for_user(db, user.id)
+    if existing is not None:
+        participant.certificate_id = existing.id
+        await db.commit()
+        return serialize_gift(existing)
+
+    cert_id = await _claim_available_certificate(db, user.id)
+    if cert_id is None:
+        await _write_log(db, user_id=user.id, event_type="no_stock", payload={"phase": "reserve"})
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "NO_STOCK", "message": "Подарки закончились. Твоё фото останется на стене коллег"},
+        )
+
+    participant.certificate_id = cert_id
+    await _write_log(
+        db,
+        user_id=user.id,
+        event_type="gift_reserved",
+        payload={"certificate_id": cert_id},
+    )
+    await db.commit()
+
+    cert = await db.get(models.NyCertificate, cert_id)
+    if cert is None:
+        raise HTTPException(status_code=500, detail="Подарок не найден после резерва")
+    return serialize_gift(cert)
+
+
+async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> dict[str, Any]:
+    """Финализирует выдачу (идемпотентно). Сертификат уже мог быть зарезервирован заранее."""
+    ny_gift_rate_limiter.check_or_raise(rate_key)
+    settings = await get_or_create_settings(db)
+    if not is_event_window_open(settings):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
+
+    participant = await _ensure_participant(db, user.id)
+
+    if participant.gift_opened_at and participant.certificate_id:
+        cert = await db.get(models.NyCertificate, participant.certificate_id)
+        if cert is None:
+            cert = await _fetch_certificate_for_user(db, user.id)
+        if cert is None:
+            raise HTTPException(status_code=500, detail="Подарок не найден")
+        return serialize_gift(cert)
+
+    existing = await _fetch_certificate_for_user(db, user.id)
+    if existing is None and participant.certificate_id:
+        existing = await db.get(models.NyCertificate, participant.certificate_id)
+
+    if existing is not None:
+        first_open = participant.gift_opened_at is None
+        participant.certificate_id = existing.id
+        participant.gift_opened_at = existing.issued_at or _utcnow()
+        await db.commit()
+        if first_open:
+            _schedule_gift_notifications(user.id, existing.id)
+        return serialize_gift(existing)
+
+    cert_id = await _claim_available_certificate(db, user.id)
+    if cert_id is None:
         await _write_log(db, user_id=user.id, event_type="no_stock", payload={})
         await db.commit()
         raise HTTPException(
@@ -382,7 +472,6 @@ async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> di
             detail={"code": "NO_STOCK", "message": "Подарки закончились. Твоё фото останется на стене коллег"},
         )
 
-    cert_id = int(row[0])
     participant.certificate_id = cert_id
     participant.gift_opened_at = _utcnow()
     await _write_log(
@@ -396,7 +485,7 @@ async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> di
     cert = await db.get(models.NyCertificate, cert_id)
     if cert is None:
         raise HTTPException(status_code=500, detail="Подарок не найден после выдачи")
-    await _deliver_gift_notifications(db, user, cert)
+    _schedule_gift_notifications(user.id, cert_id)
     return serialize_gift(cert)
 
 
@@ -1056,9 +1145,10 @@ async def get_stats(db: AsyncSession) -> dict[str, Any]:
         await db.execute(
             text(
                 """
-                SELECT DATE(photo_uploaded_at) AS d, COUNT(*) AS c
-                FROM ny_participants
-                GROUP BY DATE(photo_uploaded_at)
+                SELECT DATE(issued_at) AS d, COUNT(*) AS c
+                FROM ny_certificates
+                WHERE status = 'issued' AND issued_at IS NOT NULL
+                GROUP BY DATE(issued_at)
                 ORDER BY d
                 """
             )
@@ -1069,8 +1159,9 @@ async def get_stats(db: AsyncSession) -> dict[str, Any]:
         await db.execute(
             text(
                 """
-                SELECT EXTRACT(HOUR FROM photo_uploaded_at)::int AS h, COUNT(*) AS c
-                FROM ny_participants
+                SELECT EXTRACT(HOUR FROM issued_at)::int AS h, COUNT(*) AS c
+                FROM ny_certificates
+                WHERE status = 'issued' AND issued_at IS NOT NULL
                 GROUP BY 1
                 ORDER BY 1
                 """
@@ -1133,6 +1224,7 @@ async def get_stats(db: AsyncSession) -> dict[str, Any]:
         "funnel": {
             "open_screen": open_screen,
             "photo_uploaded": photos,
+            "participants": photos,
             "gift_opened": gifts,
         },
         "no_stock_count": no_stock,
@@ -1177,8 +1269,12 @@ async def export_stats_csv(db: AsyncSession) -> str:
 
 
 async def list_photos_admin(db: AsyncSession) -> list[dict[str, Any]]:
+    """Список участников для админки (сброс участия). Фото больше не требуются."""
     result = await db.execute(
-        select(models.NyParticipant).order_by(models.NyParticipant.photo_uploaded_at.desc())
+        select(models.NyParticipant).order_by(
+            models.NyParticipant.gift_opened_at.desc().nullslast(),
+            models.NyParticipant.id.desc(),
+        )
     )
     rows = result.scalars().all()
     items = []
@@ -1189,8 +1285,13 @@ async def list_photos_admin(db: AsyncSession) -> list[dict[str, Any]]:
                 "name": _display_name(p.user),
                 "photo_status": p.photo_status,
                 "photo_uploaded_at": p.photo_uploaded_at,
+                "has_photo": bool(p.photo_key),
                 "gift_opened": bool(p.gift_opened_at),
-                "thumb_url": f"/admin/ny/photos/{p.user_id}/thumb",
+                "gift_reserved": bool(p.certificate_id) and not bool(p.gift_opened_at),
+                "certificate_id": p.certificate_id,
+                "thumb_url": (
+                    f"/admin/ny/photos/{p.user_id}/thumb" if p.photo_key else None
+                ),
             }
         )
     return items
@@ -1222,13 +1323,13 @@ async def reset_participant(
     admin: models.User,
     user_id: int,
 ) -> dict[str, Any]:
-    """Сброс участия: удаляет фото, сертификат возвращает в банк, путь ивента с нуля."""
+    """Сброс участия: сертификат возвращает в банк, путь ивента с нуля."""
     participant = await get_participant(db, user_id)
     if participant is None:
         raise HTTPException(status_code=404, detail="Участник не найден")
 
     cert_id = participant.certificate_id
-    photo_key = participant.photo_key
+    photo_key = participant.photo_key or ""
     thumb_key = participant.photo_thumb_key
 
     certs_to_return: list[models.NyCertificate] = []

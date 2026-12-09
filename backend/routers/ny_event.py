@@ -80,13 +80,24 @@ async def upload_ny_photo(
     }
 
 
+@router.post("/gift/reserve")
+async def reserve_ny_gift(
+    request: Request,
+    user: models.User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ранний резерв сертификата (выпадает из банка до финального открытия)."""
+    ip = client_ip_from_request(request)
+    return await ny_event_service.reserve_gift(db, user, rate_key=f"ny-gift:{user.id}:{ip}")
+
+
 @router.post("/gift/open")
 async def open_ny_gift(
     request: Request,
     user: models.User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Выдача сертификата (идемпотентно)."""
+    """Финализация выдачи сертификата (идемпотентно)."""
     ip = client_ip_from_request(request)
     return await ny_event_service.open_gift(db, user, rate_key=f"ny-gift:{user.id}:{ip}")
 
@@ -334,7 +345,7 @@ async def admin_ny_photos(
     _: models.User = Depends(get_current_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Все загруженные фото для модерации."""
+    """Участники ивента (для сброса участия)."""
     return {"items": await ny_event_service.list_photos_admin(db)}
 
 
@@ -360,7 +371,7 @@ async def admin_ny_reset_participant(
     admin: models.User = Depends(get_current_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Сброс участия: удаляет фото и подарок, сертификат возвращает в пул."""
+    """Сброс участия: подарок возвращается в пул, пользователь может пройти заново."""
     return await ny_event_service.reset_participant(db, admin, user_id)
 
 

@@ -875,6 +875,8 @@ export const uploadNyPhoto = (file) => {
   });
 };
 
+export const reserveNyGift = () => apiClient.post('/ny/gift/reserve', {}, getAuthHeaders());
+
 export const openNyGift = () => apiClient.post('/ny/gift/open', {}, getAuthHeaders());
 
 export const getNyGift = () => apiClient.get('/ny/gift', getAuthHeaders());

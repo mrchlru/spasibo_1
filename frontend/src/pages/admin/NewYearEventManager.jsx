@@ -10,7 +10,6 @@ import {
   getAdminNySettings,
   getAdminNyStats,
   patchAdminNyCertificate,
-  patchAdminNyPhoto,
   patchAdminNySettings,
   resetAdminNyParticipant,
   uploadAdminNyCertificates,
@@ -21,7 +20,7 @@ import { downloadExcelBlob } from '../../utils/downloadBlob';
 const TABS = [
   { id: 'certificates', label: 'Сертификаты' },
   { id: 'stats', label: 'Статистика' },
-  { id: 'photos', label: 'Фото' },
+  { id: 'photos', label: 'Участники' },
   { id: 'settings', label: 'Настройки' },
 ];
 
@@ -80,13 +79,15 @@ function NewYearEventManager() {
     setPhotos(response.data.items || []);
     const next = {};
     await Promise.all(
-      (response.data.items || []).map(async (item) => {
-        try {
-          next[item.user_id] = await fetchAuthedMediaUrl(item.thumb_url);
-        } catch {
-          /* ignore */
-        }
-      }),
+      (response.data.items || [])
+        .filter((item) => item.thumb_url)
+        .map(async (item) => {
+          try {
+            next[item.user_id] = await fetchAuthedMediaUrl(item.thumb_url);
+          } catch {
+            /* ignore */
+          }
+        }),
     );
     setThumbMap((prev) => ({ ...prev, ...next }));
   }
@@ -175,8 +176,6 @@ function NewYearEventManager() {
         is_active: Boolean(settings.is_active),
         starts_at: settings.starts_at || null,
         ends_at: settings.ends_at || null,
-        taps_required: Number(settings.taps_required) || 7,
-        photo_moderation_required: Boolean(settings.photo_moderation_required),
         low_stock_threshold: Number(settings.low_stock_threshold) || 0,
       });
       setSettings(response.data);
@@ -250,16 +249,6 @@ function NewYearEventManager() {
             />
           </label>
           <label>
-            Число тапов
-            <input
-              type="number"
-              min={1}
-              max={50}
-              value={settings.taps_required || 7}
-              onChange={(e) => setSettings({ ...settings, taps_required: Number(e.target.value) })}
-            />
-          </label>
-          <label>
             Порог низкого остатка
             <input
               type="number"
@@ -270,18 +259,9 @@ function NewYearEventManager() {
               }
             />
           </label>
-          <label className={localStyles.check}>
-            <input
-              type="checkbox"
-              checked={Boolean(settings.photo_moderation_required)}
-              onChange={(e) =>
-                setSettings({ ...settings, photo_moderation_required: e.target.checked })
-              }
-            />
-            Модерация фото перед стеной
-          </label>
           <p className={localStyles.hint}>
-            Окно сейчас: {settings.window_open ? 'открыто' : 'закрыто'}
+            Механика: украсить ёлку (4 шарика) → открыть подарок. Окно сейчас:{' '}
+            {settings.window_open ? 'открыто' : 'закрыто'}
           </p>
           <button type="submit" className={styles.gridButton} disabled={savingSettings}>
             {savingSettings ? 'Сохранение…' : 'Сохранить'}
@@ -443,8 +423,9 @@ function NewYearEventManager() {
             <div className={localStyles.statCard}>NO_STOCK: {stats.no_stock_count}</div>
           </div>
           <p>
-            Воронка: открыли экран {stats.funnel.open_screen} → фото {stats.funnel.photo_uploaded} →
-            подарок {stats.funnel.gift_opened}
+            Воронка: открыли экран {stats.funnel.open_screen} → участники{' '}
+            {stats.funnel.participants ?? stats.funnel.photo_uploaded} → подарок{' '}
+            {stats.funnel.gift_opened}
           </p>
           <button
             type="button"
@@ -483,6 +464,9 @@ function NewYearEventManager() {
 
       {tab === 'photos' ? (
         <div className={localStyles.photoGrid}>
+          {photos.length === 0 ? (
+            <p className={localStyles.hint}>Пока нет участников</p>
+          ) : null}
           {photos.map((photo) => (
             <div key={photo.user_id} className={localStyles.photoCard}>
               {thumbMap[photo.user_id] ? (
@@ -492,31 +476,24 @@ function NewYearEventManager() {
               )}
               <div>
                 <b>{photo.name}</b>
-                <div className={localStyles.small}>{photo.photo_status}</div>
-                {photo.gift_opened ? (
-                  <div className={localStyles.small}>подарок открыт</div>
+                <div className={localStyles.small}>
+                  {photo.gift_opened
+                    ? 'подарок открыт'
+                    : photo.gift_reserved
+                      ? 'подарок зарезервирован'
+                      : 'участвует'}
+                </div>
+                {photo.certificate_id ? (
+                  <div className={localStyles.small}>сертификат #{photo.certificate_id}</div>
                 ) : null}
               </div>
               <div className={localStyles.certActions}>
                 <button
                   type="button"
-                  onClick={async () => {
-                    try {
-                      await patchAdminNyPhoto(photo.user_id, photo.photo_status !== 'visible');
-                      await refreshPhotos();
-                    } catch {
-                      showAlert('Не удалось изменить видимость', 'error');
-                    }
-                  }}
-                >
-                  {photo.photo_status === 'visible' ? 'Скрыть со стены' : 'Вернуть на стену'}
-                </button>
-                <button
-                  type="button"
                   className={localStyles.dangerBtn}
                   onClick={async () => {
                     const ok = window.confirm(
-                      `Сбросить участие «${photo.name}»?\nФото удалится, сертификат вернётся в банк, пользователь сможет пройти ивент заново.`,
+                      `Сбросить участие «${photo.name}»?\nСертификат вернётся в банк, пользователь сможет пройти ивент заново.`,
                     );
                     if (!ok) return;
                     try {
