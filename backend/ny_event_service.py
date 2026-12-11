@@ -7,7 +7,7 @@ import io
 import logging
 import random
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -37,6 +37,9 @@ logger = logging.getLogger(__name__)
 
 ny_photo_rate_limiter = LoginRateLimiter(max_attempts=12, window_seconds=600)
 ny_gift_rate_limiter = LoginRateLimiter(max_attempts=20, window_seconds=300)
+
+# Плашка на главной после ends_at: ещё N дней, затем только профиль.
+_BANNER_AFTER_END_DAYS = 14
 
 
 def _utcnow() -> datetime:
@@ -134,6 +137,24 @@ def is_event_window_open(settings: models.NyEventSettings, *, now: datetime | No
     return True
 
 
+def banner_grace_ends_at(settings: models.NyEventSettings) -> datetime | None:
+    """До какой даты (UTC naive) ещё показывать плашку после окончания акции."""
+    if settings.ends_at is None:
+        return None
+    return settings.ends_at + timedelta(days=_BANNER_AFTER_END_DAYS)
+
+
+def is_banner_visible(settings: models.NyEventSettings, *, now: datetime | None = None) -> bool:
+    """Плашка на главной: пока ивент открыт или в течение 2 недель после ends_at."""
+    current = now or _utcnow()
+    if is_event_window_open(settings, now=current):
+        return True
+    grace_until = banner_grace_ends_at(settings)
+    if grace_until is None:
+        return False
+    return settings.ends_at is not None and settings.ends_at < current <= grace_until
+
+
 def resolve_user_state(participant: models.NyParticipant | None) -> str:
     """Состояние пользователя для клиента."""
     if participant is not None and participant.gift_opened_at and participant.certificate_id:
@@ -178,8 +199,11 @@ async def build_state_payload(db: AsyncSession, user: models.User) -> dict[str, 
     settings = await get_or_create_settings(db)
     participant = await get_participant(db, user.id)
     user_state = resolve_user_state(participant)
-    event_open = is_event_window_open(settings)
-    event_ended = bool(settings.ends_at and _utcnow() > settings.ends_at)
+    now = _utcnow()
+    event_open = is_event_window_open(settings, now=now)
+    event_ended = bool(settings.ends_at and now > settings.ends_at)
+    grace_until = banner_grace_ends_at(settings)
+    show_banner = is_banner_visible(settings, now=now)
     await _write_log(db, user_id=user.id, event_type="open_screen", payload={"state": user_state})
     await db.commit()
     if user_state == "gift_opened":
@@ -193,6 +217,7 @@ async def build_state_payload(db: AsyncSession, user: models.User) -> dict[str, 
         "event_ended": event_ended and not event_open,
         "starts_at": settings.starts_at,
         "ends_at": settings.ends_at,
+        "banner_until": grace_until,
         "taps_required": settings.taps_required,
         "ornaments_required": 4,
         "photo_moderation_required": False,
@@ -201,7 +226,7 @@ async def build_state_payload(db: AsyncSession, user: models.User) -> dict[str, 
         "has_photo": bool(participant and participant.photo_key),
         "photo_status": participant.photo_status if participant else None,
         "gift_opened_at": participant.gift_opened_at if participant else None,
-        "banner_visible": event_open or user_state == "gift_opened" or event_ended,
+        "banner_visible": show_banner,
         "banner_subtitle": subtitle,
     }
 

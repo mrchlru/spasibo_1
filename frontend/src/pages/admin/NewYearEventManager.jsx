@@ -260,7 +260,8 @@ function NewYearEventManager() {
             />
           </label>
           <p className={localStyles.hint}>
-            Механика: украсить ёлку (4 шарика) → открыть подарок. Окно сейчас:{' '}
+            Механика: украсить ёлку (4 шарика) → открыть подарок. Плашка на главной после
+            окончания ещё 14 дней, затем только профиль. Окно сейчас:{' '}
             {settings.window_open ? 'открыто' : 'закрыто'}
           </p>
           <button type="submit" className={styles.gridButton} disabled={savingSettings}>
