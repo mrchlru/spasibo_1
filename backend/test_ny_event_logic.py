@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import ny_event_service as ny
@@ -13,8 +13,20 @@ def _settings(
     is_active: bool = True,
     starts_at: datetime | None = None,
     ends_at: datetime | None = None,
+    taps_required: int = 7,
+    photo_moderation_required: bool = False,
+    low_stock_threshold: int = 20,
+    updated_at: datetime | None = None,
 ) -> SimpleNamespace:
-    return SimpleNamespace(is_active=is_active, starts_at=starts_at, ends_at=ends_at)
+    return SimpleNamespace(
+        is_active=is_active,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        taps_required=taps_required,
+        photo_moderation_required=photo_moderation_required,
+        low_stock_threshold=low_stock_threshold,
+        updated_at=updated_at or datetime(2026, 12, 1, 0, 0, 0),
+    )
 
 
 def test_event_window_respects_active_and_dates() -> None:
@@ -87,6 +99,32 @@ def test_banner_grace_ends_at_offset() -> None:
     assert ny.banner_grace_ends_at(_settings(ends_at=None)) is None
 
 
+def test_utc_iso_appends_z() -> None:
+    assert ny._utc_iso(None) is None
+    assert ny._utc_iso(datetime(2026, 12, 11, 9, 0, 0)) == "2026-12-11T09:00:00Z"
+    aware = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+    assert ny._utc_iso(aware) == "2026-12-11T09:00:00Z"
+
+
+def test_serialize_settings_includes_banner_until_and_z() -> None:
+    ends = datetime(2026, 12, 10, 0, 0, 0)
+    settings = _settings(
+        is_active=True,
+        starts_at=ends - timedelta(days=5),
+        ends_at=ends,
+        updated_at=datetime(2026, 12, 9, 12, 0, 0),
+    )
+    payload = ny.serialize_settings(settings)
+    assert payload["starts_at"].endswith("Z")
+    assert payload["ends_at"].endswith("Z")
+    assert payload["banner_until"] == "2026-12-24T00:00:00Z"
+    assert payload["window_open"] is False
+
+
+def test_separate_open_and_reserve_limiters_exist() -> None:
+    assert ny.ny_gift_open_rate_limiter is not ny.ny_gift_reserve_rate_limiter
+
+
 if __name__ == "__main__":
     test_event_window_respects_active_and_dates()
     test_banner_visible_only_during_window_or_14_day_grace()
@@ -94,4 +132,7 @@ if __name__ == "__main__":
     test_resolve_user_state_matrix()
     test_no_stock_message_has_no_photo_wall()
     test_banner_grace_ends_at_offset()
+    test_utc_iso_appends_z()
+    test_serialize_settings_includes_banner_until_and_z()
+    test_separate_open_and_reserve_limiters_exist()
     print("ok")

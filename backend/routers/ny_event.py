@@ -90,9 +90,9 @@ async def reserve_ny_gift(
     user: models.User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Ранний резерв сертификата (выпадает из банка до финального открытия)."""
+    """Deprecated: новых claim нет, только уже выданный сертификат."""
     ip = client_ip_from_request(request)
-    return await ny_event_service.reserve_gift(db, user, rate_key=f"ny-gift:{user.id}:{ip}")
+    return await ny_event_service.reserve_gift(db, user, rate_key=f"ny-reserve:{user.id}:{ip}")
 
 
 @router.post("/gift/open")
@@ -101,9 +101,9 @@ async def open_ny_gift(
     user: models.User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Финализация выдачи сертификата (идемпотентно)."""
+    """Единственная выдача сертификата (идемпотентно, всегда выигрыш)."""
     ip = client_ip_from_request(request)
-    return await ny_event_service.open_gift(db, user, rate_key=f"ny-gift:{user.id}:{ip}")
+    return await ny_event_service.open_gift(db, user, rate_key=f"ny-open:{user.id}:{ip}")
 
 
 @router.get("/gift")
@@ -166,16 +166,7 @@ async def admin_get_ny_settings(
 ):
     """Настройки ивента."""
     settings = await ny_event_service.get_or_create_settings(db)
-    return {
-        "is_active": settings.is_active,
-        "starts_at": settings.starts_at,
-        "ends_at": settings.ends_at,
-        "taps_required": settings.taps_required,
-        "photo_moderation_required": settings.photo_moderation_required,
-        "low_stock_threshold": settings.low_stock_threshold,
-        "updated_at": settings.updated_at,
-        "window_open": ny_event_service.is_event_window_open(settings),
-    }
+    return ny_event_service.serialize_settings(settings)
 
 
 @admin_router.patch("/settings")
@@ -190,16 +181,7 @@ async def admin_patch_ny_settings(
         admin,
         payload.model_dump(exclude_unset=True),
     )
-    return {
-        "is_active": settings.is_active,
-        "starts_at": settings.starts_at,
-        "ends_at": settings.ends_at,
-        "taps_required": settings.taps_required,
-        "photo_moderation_required": settings.photo_moderation_required,
-        "low_stock_threshold": settings.low_stock_threshold,
-        "updated_at": settings.updated_at,
-        "window_open": ny_event_service.is_event_window_open(settings),
-    }
+    return ny_event_service.serialize_settings(settings)
 
 
 @admin_router.post("/certificates/upload")

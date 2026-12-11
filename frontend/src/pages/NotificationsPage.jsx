@@ -5,7 +5,10 @@ import { FaBell, FaGift, FaUserEdit, FaInfoCircle, FaExchangeAlt, FaUsers, FaChe
 import { getNotifications, markNotificationRead, markAllNotificationsRead } from '../api';
 import { formatToMsk } from '../utils/dateFormatter';
 
-function NotificationsPage({ user, onBack }) {
+/**
+ * @param {{ user: object, onBack: () => void, onNavigate?: (page: string) => void }} props
+ */
+function NotificationsPage({ user, onBack, onNavigate }) {
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
@@ -60,6 +63,16 @@ function NotificationsPage({ user, onBack }) {
       } catch (error) {
         console.error('Failed to mark notification as read:', error);
       }
+    }
+
+    const clickUrl = String(notification.click_url || '');
+    const goesToNyGift =
+      notification.type === 'ny_gift' ||
+      /[?&]panel=ny_gift\b/i.test(clickUrl) ||
+      /[?&]open=ny_gift\b/i.test(clickUrl);
+    if (goesToNyGift && typeof onNavigate === 'function') {
+      window.__nyOpenGift = true;
+      onNavigate('ny_gift');
     }
   };
 

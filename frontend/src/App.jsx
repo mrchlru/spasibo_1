@@ -861,7 +861,14 @@ function App() {
             />
           );
         case 'edit_profile': return <EditProfilePage user={user} onBack={() => navigate('profile')} onSaveSuccess={handleProfileSaveSuccess} />;
-        case 'notifications': return <NotificationsPage user={user} onBack={() => navigate('profile')} />;
+        case 'notifications':
+          return (
+            <NotificationsPage
+              user={user}
+              onBack={() => navigate('profile')}
+              onNavigate={navigate}
+            />
+          );
   case 'settings': 
     return (
       <SettingsPage 

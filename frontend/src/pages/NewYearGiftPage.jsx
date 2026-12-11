@@ -5,7 +5,6 @@ import {
   getNyGift,
   getNyState,
   openNyGift,
-  reserveNyGift,
 } from '../api';
 import { openExternalLink } from '../utils/openExternalLink';
 import { useModalAlert } from '../contexts/ModalAlertContext';
@@ -253,7 +252,6 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
   const particlesRef = useRef([]);
   const snowRef = useRef([]);
   const blobUrlsRef = useRef([]);
-  const giftPrefetchRef = useRef(null);
   const lockRef = useRef(false);
 
   const bgMarkup = useMemo(() => buildBackgroundMarkup(), []);
@@ -364,33 +362,6 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
   }
 
   /**
-   * Ранний резерв сертификата.
-   *
-   * @returns {Promise<object>}
-   */
-  function ensureGiftPrefetch() {
-    const existing = giftPrefetchRef.current;
-    if (existing?.promise) return existing.promise;
-    const entry = { promise: null, data: null, imageUrl: '', error: null };
-    entry.promise = (async () => {
-      const response = await reserveNyGift();
-      entry.data = response.data;
-      try {
-        entry.imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
-      } catch {
-        entry.imageUrl = '';
-      }
-      return entry.data;
-    })().catch((error) => {
-      entry.error = error;
-      giftPrefetchRef.current = null;
-      throw error;
-    });
-    giftPrefetchRef.current = entry;
-    return entry.promise;
-  }
-
-  /**
    * Восстанавливает уже полученный подарок.
    *
    * @param {object} giftData
@@ -406,20 +377,14 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
   }
 
   /**
-   * Готовит фазу «выбери шарик» при уже зарезервированном подарке.
+   * Legacy gift_reserved: сразу в pick без повторного hang.
    *
-   * @param {object} giftData
+   * @param {object} [giftData]
    * @param {string} [imageUrl]
    */
   function restoreReservedPick(giftData, imageUrl = '') {
-    setGift(giftData);
+    if (giftData) setGift(giftData);
     if (imageUrl) setGiftImageUrl(imageUrl);
-    giftPrefetchRef.current = {
-      promise: Promise.resolve(giftData),
-      data: giftData,
-      imageUrl,
-      error: null,
-    };
     setHung(ORNAMENTS_REQUIRED);
     setHungFlags([true, true, true, true]);
     setPhase('pick');
@@ -438,7 +403,7 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
         setEventEnded(Boolean(data.event_ended));
         const userState = data.user_state;
 
-        if (userState === 'gift_opened' || userState === 'gift_reserved') {
+        if (userState === 'gift_opened') {
           try {
             const giftRes = await getNyGift();
             if (cancelled) return;
@@ -448,27 +413,45 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
             } catch {
               imageUrl = '';
             }
-            if (userState === 'gift_opened') {
-              restoreOpened(giftRes.data, imageUrl);
-              if (initialOpenGift) setShowCert(true);
-            } else if (!data.is_active) {
-              // Акция уже закрыта, но резерв есть — финализируем без повторной ёлки.
-              try {
-                const openRes = await openNyGift();
-                if (cancelled) return;
-                restoreOpened(openRes.data || giftRes.data, imageUrl);
-                if (initialOpenGift) setShowCert(true);
-              } catch {
-                if (cancelled) return;
-                restoreOpened(giftRes.data, imageUrl);
-                if (initialOpenGift) setShowCert(true);
-              }
-            } else {
-              restoreReservedPick(giftRes.data, imageUrl);
-            }
+            restoreOpened(giftRes.data, imageUrl);
+            if (initialOpenGift) setShowCert(true);
           } catch {
             if (!data.is_active && data.event_ended) {
               setHint('Акция завершена');
+            }
+          }
+        } else if (userState === 'gift_reserved') {
+          // Старые резервы: финализируем через open или даём выбрать шарик.
+          try {
+            if (!data.is_active) {
+              const openRes = await openNyGift();
+              if (cancelled) return;
+              let imageUrl = '';
+              try {
+                imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
+              } catch {
+                imageUrl = '';
+              }
+              restoreOpened(openRes.data, imageUrl);
+              if (initialOpenGift) setShowCert(true);
+            } else {
+              let giftData = null;
+              let imageUrl = '';
+              try {
+                const giftRes = await getNyGift();
+                giftData = giftRes.data;
+                imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
+              } catch {
+                /* pick всё равно доступен — open сделает claim/finalize */
+              }
+              if (cancelled) return;
+              restoreReservedPick(giftData, imageUrl);
+            }
+          } catch {
+            if (!data.is_active) {
+              setHint(data.event_ended ? 'Акция завершена' : 'Ивент пока недоступен');
+            } else {
+              restoreReservedPick();
             }
           }
         } else if (!data.is_active) {
@@ -514,6 +497,25 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
    *
    * @param {number} index
    */
+  /**
+   * Возвращает шарик в видимое состояние после ошибки open.
+   *
+   * @param {number} index
+   */
+  function resetBallVisual(index) {
+    const stage = stageRef.current;
+    const ballEl = stage?.querySelector(`[data-ball="${index}"]`);
+    if (!ballEl) return;
+    ballEl.getAnimations?.().forEach((animation) => animation.cancel());
+    ballEl.style.opacity = '1';
+    ballEl.style.transform = '';
+  }
+
+  /**
+   * Открытие выбранного шарика → единственный claim/open.
+   *
+   * @param {number} index
+   */
   async function openBall(index) {
     if (lockRef.current || opening) return;
     lockRef.current = true;
@@ -538,32 +540,21 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     }
 
     try {
-      const prefetch = giftPrefetchRef.current;
-      let giftData = prefetch?.data || null;
-      let imageUrl = prefetch?.imageUrl || '';
-      if (!giftData) {
-        giftData = prefetch?.promise
-          ? await prefetch.promise
-          : await ensureGiftPrefetch();
-        imageUrl = giftPrefetchRef.current?.imageUrl || '';
-      }
-
-      // Финализация обязательна: без успешного open карточку не показываем.
       const openRes = await openNyGift();
-      giftData = openRes?.data || giftData;
+      const giftData = openRes?.data;
       if (!giftData) {
         throw new Error('empty_gift');
       }
-
-      if (!imageUrl) {
-        try {
-          imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
-        } catch {
-          imageUrl = '';
-        }
+      let imageUrl = '';
+      try {
+        imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
+      } catch {
+        imageUrl = '';
       }
       revealGiftCard(giftData, imageUrl);
     } catch (error) {
+      resetBallVisual(index);
+      setPickedIndex(null);
       const detail = error.response?.data?.detail;
       const code = detail?.code || (typeof detail === 'object' ? detail.code : null);
       if (error.response?.status === 409 && (code === 'NO_STOCK' || String(detail).includes('закончились'))) {
@@ -575,14 +566,12 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
           message: detailToMessage(detail, 'Не удалось открыть подарок. Попробуй ещё раз.'),
           retry: () => {
             setErrorCard(null);
-            setPickedIndex(null);
             setPhase('pick');
             setHint('Красота! Теперь нажми на любой шарик — внутри подарок!');
             lockRef.current = false;
           },
         });
         setPhase('pick');
-        giftPrefetchRef.current = null;
       }
     } finally {
       setOpening(false);
@@ -591,14 +580,13 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
   }
 
   /**
-   * Тап по шарику: повесить или открыть.
+   * Тап по шарику: повесить или открыть (всегда выигрыш на pick).
    *
    * @param {number} index
    */
   function handleBallTap(index) {
     if (phase === 'gift_opened' || phase === 'done' || phase === 'opening') return;
     if (opening || lockRef.current) return;
-    // Вешать шарики можно только пока акция открыта; pick после резерва — даже если окно закрылось.
     if (phase === 'hang' && !eventOpen) return;
 
     if (phase === 'hang') {
@@ -611,14 +599,9 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
       if (nextHung < ORNAMENTS_REQUIRED) {
         const left = ORNAMENTS_REQUIRED - nextHung;
         setHint(`Отлично! Осталось повесить: ${left} ${pluralBall(left)}`);
-        // Резерв только ближе к финалу — не забираем сертификат при первом заходе.
-        if (nextHung >= ORNAMENTS_REQUIRED - 1) {
-          void ensureGiftPrefetch().catch(() => {});
-        }
       } else {
         setPhase('pick');
         setHint('Красота! Теперь нажми на любой шарик — внутри подарок!');
-        void ensureGiftPrefetch().catch(() => {});
       }
       return;
     }

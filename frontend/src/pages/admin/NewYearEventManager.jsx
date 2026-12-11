@@ -170,6 +170,14 @@ function NewYearEventManager() {
   async function saveSettings(event) {
     event.preventDefault();
     if (!settings) return;
+    if (settings.starts_at && settings.ends_at) {
+      const startMs = new Date(settings.starts_at).getTime();
+      const endMs = new Date(settings.ends_at).getTime();
+      if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs <= startMs) {
+        showAlert('Дата окончания должна быть позже даты начала', 'error');
+        return;
+      }
+    }
     setSavingSettings(true);
     try {
       const response = await patchAdminNySettings({
@@ -190,7 +198,9 @@ function NewYearEventManager() {
 
   function toLocalInput(value) {
     if (!value) return '';
-    const date = new Date(value);
+    // API отдаёт UTC с Z — показываем в локальном времени админа.
+    const raw = typeof value === 'string' && !/[zZ]|[+-]\d{2}:\d{2}$/.test(value) ? `${value}Z` : value;
+    const date = new Date(raw);
     if (Number.isNaN(date.getTime())) return '';
     const pad = (n) => String(n).padStart(2, '0');
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -260,8 +270,10 @@ function NewYearEventManager() {
             />
           </label>
           <p className={localStyles.hint}>
-            Механика: украсить ёлку (4 шарика) → открыть подарок. Плашка на главной после
-            окончания ещё 14 дней, затем только профиль. Окно сейчас:{' '}
+            Механика: украсить ёлку (4 шарика) → тап по шарику выдаёт сертификат (всегда
+            выигрыш). Claim только при открытии. Сброс открытого подарка отключает
+            сертификат (в банк не возвращает). Плашка на главной после окончания ещё 14
+            дней, затем только профиль. Даты в UTC. Окно сейчас:{' '}
             {settings.window_open ? 'открыто' : 'закрыто'}
           </p>
           <button type="submit" className={styles.gridButton} disabled={savingSettings}>

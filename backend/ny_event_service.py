@@ -37,7 +37,10 @@ from security_hardening import LoginRateLimiter
 logger = logging.getLogger(__name__)
 
 ny_photo_rate_limiter = LoginRateLimiter(max_attempts=12, window_seconds=600)
-ny_gift_rate_limiter = LoginRateLimiter(max_attempts=20, window_seconds=300)
+ny_gift_open_rate_limiter = LoginRateLimiter(max_attempts=20, window_seconds=300)
+ny_gift_reserve_rate_limiter = LoginRateLimiter(max_attempts=20, window_seconds=300)
+# Обратная совместимость для старых импортов/тестов.
+ny_gift_rate_limiter = ny_gift_open_rate_limiter
 
 # Плашка на главной после ends_at: ещё N дней, затем только профиль.
 _BANNER_AFTER_END_DAYS = 14
@@ -45,10 +48,20 @@ _NO_STOCK_DETAIL = {
     "code": "NO_STOCK",
     "message": "Подарки закончились. Спасибо за участие!",
 }
+_NY_USER_LOCK_NAMESPACE = 0x4E590000  # "NY" + namespace для pg_advisory_xact_lock
 
 
 def _utcnow() -> datetime:
     return datetime.utcnow()
+
+
+def _utc_iso(value: datetime | None) -> str | None:
+    """Сериализует naive/aware datetime как UTC ISO со суффиксом Z."""
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return f"{value.isoformat()}Z"
 
 
 def _display_name(user: models.User | None) -> str:
@@ -226,9 +239,9 @@ async def build_state_payload(
     return {
         "is_active": event_open,
         "event_ended": event_ended and not event_open,
-        "starts_at": settings.starts_at,
-        "ends_at": settings.ends_at,
-        "banner_until": grace_until,
+        "starts_at": _utc_iso(settings.starts_at),
+        "ends_at": _utc_iso(settings.ends_at),
+        "banner_until": _utc_iso(grace_until),
         "taps_required": settings.taps_required,
         "ornaments_required": 4,
         "photo_moderation_required": False,
@@ -236,7 +249,7 @@ async def build_state_payload(
         "participants_count": await count_participants(db),
         "has_photo": bool(participant and participant.photo_key),
         "photo_status": participant.photo_status if participant else None,
-        "gift_opened_at": participant.gift_opened_at if participant else None,
+        "gift_opened_at": _utc_iso(participant.gift_opened_at) if participant else None,
         "banner_visible": show_banner,
         "banner_subtitle": subtitle,
     }
@@ -369,8 +382,16 @@ def serialize_gift(cert: models.NyCertificate) -> dict[str, Any]:
         "image_url": "/ny/gift/image",
         "content_type": cert.content_type or "image/jpeg",
         "original_filename": cert.original_filename,
-        "issued_at": cert.issued_at,
+        "issued_at": _utc_iso(cert.issued_at),
     }
+
+
+async def _lock_ny_user(db: AsyncSession, user_id: int) -> None:
+    """Транзакционный advisory-lock: один open/reserve на пользователя."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(:lock_key)"),
+        {"lock_key": _NY_USER_LOCK_NAMESPACE + int(user_id)},
+    )
 
 
 async def _claim_available_certificate(db: AsyncSession, user_id: int) -> int | None:
@@ -402,10 +423,43 @@ async def _claim_available_certificate(db: AsyncSession, user_id: int) -> int | 
         )
     except IntegrityError:
         await db.rollback()
+        await _lock_ny_user(db, user_id)
         existing = await _fetch_certificate_for_user(db, user_id)
         return existing.id if existing is not None else None
     row = result.first()
     return int(row[0]) if row else None
+
+
+async def _mark_gift_opened(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    certificate_id: int,
+    opened_at: datetime | None = None,
+) -> bool:
+    """Атомарно ставит gift_opened_at. True — первое открытие (нужны уведомления)."""
+    stamp = opened_at or _utcnow()
+    result = await db.execute(
+        text(
+            """
+            UPDATE ny_participants
+            SET certificate_id = :cid,
+                gift_opened_at = :opened_at
+            WHERE user_id = :uid
+              AND gift_opened_at IS NULL
+            RETURNING id
+            """
+        ),
+        {"cid": certificate_id, "opened_at": stamp, "uid": user_id},
+    )
+    if result.first() is not None:
+        return True
+    # Участник мог появиться без gift_opened_at после гонки — дотягиваем certificate_id.
+    participant = await get_participant(db, user_id)
+    if participant is None:
+        return False
+    participant.certificate_id = certificate_id
+    return False
 
 
 def _schedule_gift_notifications(user_id: int, certificate_id: int) -> None:
@@ -434,11 +488,9 @@ async def _deliver_gift_notifications_detached(user_id: int, certificate_id: int
 
 
 async def reserve_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> dict[str, Any]:
-    """Резервирует сертификат заранее (выпадает из банка), без открытия и без уведомлений."""
-    ny_gift_rate_limiter.check_or_raise(rate_key)
-    settings = await get_or_create_settings(db)
-    if not is_event_window_open(settings):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
+    """Deprecated: новых claim нет. Возвращает уже выданный сертификат, если есть."""
+    ny_gift_reserve_rate_limiter.check_or_raise(rate_key)
+    await _lock_ny_user(db, user.id)
 
     participant = await get_participant(db, user.id)
     if participant is not None and participant.certificate_id:
@@ -448,54 +500,45 @@ async def reserve_gift(db: AsyncSession, user: models.User, *, rate_key: str) ->
 
     existing = await _fetch_certificate_for_user(db, user.id)
     if existing is not None:
-        participant = await _ensure_participant(db, user.id)
-        participant.certificate_id = existing.id
-        await db.commit()
         return serialize_gift(existing)
 
-    cert_id = await _claim_available_certificate(db, user.id)
-    if cert_id is None:
-        await _write_log(db, user_id=user.id, event_type="no_stock", payload={"phase": "reserve"})
-        await db.commit()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_NO_STOCK_DETAIL)
-
-    participant = await _ensure_participant(db, user.id)
-    participant.certificate_id = cert_id
-    await _write_log(
-        db,
-        user_id=user.id,
-        event_type="gift_reserved",
-        payload={"certificate_id": cert_id},
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Подарок ещё не получен. Открой шарик на ёлке.",
     )
-    await db.commit()
-
-    cert = await db.get(models.NyCertificate, cert_id)
-    if cert is None:
-        raise HTTPException(status_code=500, detail="Подарок не найден после резерва")
-    return serialize_gift(cert)
 
 
 async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> dict[str, Any]:
-    """Финализирует выдачу (идемпотентно). Сертификат уже мог быть зарезервирован заранее."""
-    ny_gift_rate_limiter.check_or_raise(rate_key)
+    """Единственная выдача: claim + gift_opened_at (идемпотентно, всегда выигрыш)."""
+    await _lock_ny_user(db, user.id)
     settings = await get_or_create_settings(db)
+
     participant = await get_participant(db, user.id)
     existing = await _fetch_certificate_for_user(db, user.id)
     if existing is None and participant is not None and participant.certificate_id:
         existing = await db.get(models.NyCertificate, participant.certificate_id)
 
-    # Уже выданный/зарезервированный подарок можно финализировать даже после ends_at.
+    # Уже выданный подарок: без rate-limit и без проверки окна акции.
     if existing is not None:
-        participant = await _ensure_participant(db, user.id)
-        if participant.gift_opened_at and participant.certificate_id:
+        if participant is not None and participant.gift_opened_at and participant.certificate_id:
             return serialize_gift(existing)
-        first_open = participant.gift_opened_at is None
-        participant.certificate_id = existing.id
-        participant.gift_opened_at = existing.issued_at or _utcnow()
+        participant = await _ensure_participant(db, user.id)
+        first_open = await _mark_gift_opened(
+            db,
+            user_id=user.id,
+            certificate_id=existing.id,
+            opened_at=existing.issued_at or _utcnow(),
+        )
+        if not first_open and participant.gift_opened_at is None:
+            participant.certificate_id = existing.id
+            participant.gift_opened_at = existing.issued_at or _utcnow()
+            first_open = True
         await db.commit()
         if first_open:
             _schedule_gift_notifications(user.id, existing.id)
         return serialize_gift(existing)
+
+    ny_gift_open_rate_limiter.check_or_raise(rate_key)
 
     if not is_event_window_open(settings):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
@@ -508,7 +551,15 @@ async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> di
 
     participant = await _ensure_participant(db, user.id)
     participant.certificate_id = cert_id
-    participant.gift_opened_at = _utcnow()
+    first_open = await _mark_gift_opened(
+        db,
+        user_id=user.id,
+        certificate_id=cert_id,
+        opened_at=_utcnow(),
+    )
+    if not first_open and participant.gift_opened_at is None:
+        participant.gift_opened_at = _utcnow()
+        first_open = True
     await _write_log(
         db,
         user_id=user.id,
@@ -520,7 +571,8 @@ async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> di
     cert = await db.get(models.NyCertificate, cert_id)
     if cert is None:
         raise HTTPException(status_code=500, detail="Подарок не найден после выдачи")
-    _schedule_gift_notifications(user.id, cert_id)
+    if first_open:
+        _schedule_gift_notifications(user.id, cert_id)
     return serialize_gift(cert)
 
 
@@ -721,6 +773,21 @@ async def load_wall_photo(
     return data, "image/jpeg"
 
 
+def serialize_settings(settings: models.NyEventSettings) -> dict[str, Any]:
+    """Публичное представление настроек с UTC-Z датами."""
+    return {
+        "is_active": settings.is_active,
+        "starts_at": _utc_iso(settings.starts_at),
+        "ends_at": _utc_iso(settings.ends_at),
+        "taps_required": settings.taps_required,
+        "photo_moderation_required": settings.photo_moderation_required,
+        "low_stock_threshold": settings.low_stock_threshold,
+        "updated_at": _utc_iso(settings.updated_at),
+        "window_open": is_event_window_open(settings),
+        "banner_until": _utc_iso(banner_grace_ends_at(settings)),
+    }
+
+
 async def update_settings(
     db: AsyncSession,
     admin: models.User,
@@ -749,6 +816,15 @@ async def update_settings(
         settings.taps_required = 1
     if settings.low_stock_threshold < 0:
         settings.low_stock_threshold = 0
+    if (
+        settings.starts_at is not None
+        and settings.ends_at is not None
+        and settings.ends_at <= settings.starts_at
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Дата окончания должна быть позже даты начала",
+        )
     settings.updated_at = _utcnow()
     await _write_log(
         db,
