@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import Select, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import models
@@ -40,6 +41,10 @@ ny_gift_rate_limiter = LoginRateLimiter(max_attempts=20, window_seconds=300)
 
 # Плашка на главной после ends_at: ещё N дней, затем только профиль.
 _BANNER_AFTER_END_DAYS = 14
+_NO_STOCK_DETAIL = {
+    "code": "NO_STOCK",
+    "message": "Подарки закончились. Спасибо за участие!",
+}
 
 
 def _utcnow() -> datetime:
@@ -194,7 +199,12 @@ async def _ensure_participant(db: AsyncSession, user_id: int) -> models.NyPartic
     return participant
 
 
-async def build_state_payload(db: AsyncSession, user: models.User) -> dict[str, Any]:
+async def build_state_payload(
+    db: AsyncSession,
+    user: models.User,
+    *,
+    track_open: bool = False,
+) -> dict[str, Any]:
     """Сводка состояния ивента для авторизованного пользователя."""
     settings = await get_or_create_settings(db)
     participant = await get_participant(db, user.id)
@@ -204,8 +214,9 @@ async def build_state_payload(db: AsyncSession, user: models.User) -> dict[str, 
     event_ended = bool(settings.ends_at and now > settings.ends_at)
     grace_until = banner_grace_ends_at(settings)
     show_banner = is_banner_visible(settings, now=now)
-    await _write_log(db, user_id=user.id, event_type="open_screen", payload={"state": user_state})
-    await db.commit()
+    if track_open:
+        await _write_log(db, user_id=user.id, event_type="open_screen", payload={"state": user_state})
+        await db.commit()
     if user_state == "gift_opened":
         subtitle = "Твой подарок уже в профиле"
     elif event_ended:
@@ -364,27 +375,35 @@ def serialize_gift(cert: models.NyCertificate) -> dict[str, Any]:
 
 async def _claim_available_certificate(db: AsyncSession, user_id: int) -> int | None:
     """Атомарно забирает случайный available-сертификат → issued. Повторно не выдаётся."""
-    result = await db.execute(
-        text(
-            """
-            UPDATE ny_certificates
-            SET status = 'issued',
-                issued_to_user_id = :uid,
-                issued_at = NOW()
-            WHERE id = (
-                SELECT id FROM ny_certificates
-                WHERE status = 'available'
-                  AND link_url IS NOT NULL
-                  AND BTRIM(link_url) <> ''
-                ORDER BY random()
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-            )
-            RETURNING id
-            """
-        ),
-        {"uid": user_id},
-    )
+    existing = await _fetch_certificate_for_user(db, user_id)
+    if existing is not None:
+        return existing.id
+    try:
+        result = await db.execute(
+            text(
+                """
+                UPDATE ny_certificates
+                SET status = 'issued',
+                    issued_to_user_id = :uid,
+                    issued_at = NOW()
+                WHERE id = (
+                    SELECT id FROM ny_certificates
+                    WHERE status = 'available'
+                      AND link_url IS NOT NULL
+                      AND BTRIM(link_url) <> ''
+                    ORDER BY random()
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                )
+                RETURNING id
+                """
+            ),
+            {"uid": user_id},
+        )
+    except IntegrityError:
+        await db.rollback()
+        existing = await _fetch_certificate_for_user(db, user_id)
+        return existing.id if existing is not None else None
     row = result.first()
     return int(row[0]) if row else None
 
@@ -421,15 +440,15 @@ async def reserve_gift(db: AsyncSession, user: models.User, *, rate_key: str) ->
     if not is_event_window_open(settings):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
 
-    participant = await _ensure_participant(db, user.id)
-
-    if participant.certificate_id:
+    participant = await get_participant(db, user.id)
+    if participant is not None and participant.certificate_id:
         cert = await db.get(models.NyCertificate, participant.certificate_id)
         if cert is not None:
             return serialize_gift(cert)
 
     existing = await _fetch_certificate_for_user(db, user.id)
     if existing is not None:
+        participant = await _ensure_participant(db, user.id)
         participant.certificate_id = existing.id
         await db.commit()
         return serialize_gift(existing)
@@ -438,11 +457,9 @@ async def reserve_gift(db: AsyncSession, user: models.User, *, rate_key: str) ->
     if cert_id is None:
         await _write_log(db, user_id=user.id, event_type="no_stock", payload={"phase": "reserve"})
         await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "NO_STOCK", "message": "Подарки закончились. Твоё фото останется на стене коллег"},
-        )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_NO_STOCK_DETAIL)
 
+    participant = await _ensure_participant(db, user.id)
     participant.certificate_id = cert_id
     await _write_log(
         db,
@@ -462,24 +479,16 @@ async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> di
     """Финализирует выдачу (идемпотентно). Сертификат уже мог быть зарезервирован заранее."""
     ny_gift_rate_limiter.check_or_raise(rate_key)
     settings = await get_or_create_settings(db)
-    if not is_event_window_open(settings):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
-
-    participant = await _ensure_participant(db, user.id)
-
-    if participant.gift_opened_at and participant.certificate_id:
-        cert = await db.get(models.NyCertificate, participant.certificate_id)
-        if cert is None:
-            cert = await _fetch_certificate_for_user(db, user.id)
-        if cert is None:
-            raise HTTPException(status_code=500, detail="Подарок не найден")
-        return serialize_gift(cert)
-
+    participant = await get_participant(db, user.id)
     existing = await _fetch_certificate_for_user(db, user.id)
-    if existing is None and participant.certificate_id:
+    if existing is None and participant is not None and participant.certificate_id:
         existing = await db.get(models.NyCertificate, participant.certificate_id)
 
+    # Уже выданный/зарезервированный подарок можно финализировать даже после ends_at.
     if existing is not None:
+        participant = await _ensure_participant(db, user.id)
+        if participant.gift_opened_at and participant.certificate_id:
+            return serialize_gift(existing)
         first_open = participant.gift_opened_at is None
         participant.certificate_id = existing.id
         participant.gift_opened_at = existing.issued_at or _utcnow()
@@ -488,15 +497,16 @@ async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> di
             _schedule_gift_notifications(user.id, existing.id)
         return serialize_gift(existing)
 
+    if not is_event_window_open(settings):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ивент сейчас недоступен")
+
     cert_id = await _claim_available_certificate(db, user.id)
     if cert_id is None:
         await _write_log(db, user_id=user.id, event_type="no_stock", payload={})
         await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "NO_STOCK", "message": "Подарки закончились. Твоё фото останется на стене коллег"},
-        )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_NO_STOCK_DETAIL)
 
+    participant = await _ensure_participant(db, user.id)
     participant.certificate_id = cert_id
     participant.gift_opened_at = _utcnow()
     await _write_log(
@@ -554,7 +564,7 @@ async def _deliver_gift_notifications(
             "ny_gift",
             title,
             message,
-            click_url="/?open=ny_gift",
+            click_url="/?panel=ny_gift",
             push_tag=f"ny-gift-{cert.id}",
         )
         await db.commit()
@@ -1354,23 +1364,27 @@ async def reset_participant(
         raise HTTPException(status_code=404, detail="Участник не найден")
 
     cert_id = participant.certificate_id
+    was_opened = participant.gift_opened_at is not None
     photo_key = participant.photo_key or ""
     thumb_key = participant.photo_thumb_key
 
-    certs_to_return: list[models.NyCertificate] = []
+    certs_to_handle: list[models.NyCertificate] = []
     if cert_id:
         linked = await db.get(models.NyCertificate, cert_id)
         if linked is not None:
-            certs_to_return.append(linked)
+            certs_to_handle.append(linked)
     issued = await _fetch_certificate_for_user(db, user_id)
-    if issued is not None and all(c.id != issued.id for c in certs_to_return):
-        certs_to_return.append(issued)
+    if issued is not None and all(c.id != issued.id for c in certs_to_handle):
+        certs_to_handle.append(issued)
 
-    for cert in certs_to_return:
+    for cert in certs_to_handle:
         cert.issued_to_user_id = None
         cert.issued_at = None
-        # В банк (available), если есть ссылка; иначе disabled.
-        cert.status = "available" if (cert.link_url or "").strip() else "disabled"
+        # Открытый подарок в банк не возвращаем — ссылка могла уже уйти пользователю.
+        if was_opened:
+            cert.status = "disabled"
+        else:
+            cert.status = "available" if (cert.link_url or "").strip() else "disabled"
         if cert_id is None:
             cert_id = cert.id
 

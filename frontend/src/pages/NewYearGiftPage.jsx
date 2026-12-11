@@ -405,12 +405,33 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     setHint(`Ты уже получил свой подарок${giftData?.nominal ? `: ${giftData.nominal}` : ''}. Он сохранён в профиле!`);
   }
 
+  /**
+   * Готовит фазу «выбери шарик» при уже зарезервированном подарке.
+   *
+   * @param {object} giftData
+   * @param {string} [imageUrl]
+   */
+  function restoreReservedPick(giftData, imageUrl = '') {
+    setGift(giftData);
+    if (imageUrl) setGiftImageUrl(imageUrl);
+    giftPrefetchRef.current = {
+      promise: Promise.resolve(giftData),
+      data: giftData,
+      imageUrl,
+      error: null,
+    };
+    setHung(ORNAMENTS_REQUIRED);
+    setHungFlags([true, true, true, true]);
+    setPhase('pick');
+    setHint('Красота! Теперь нажми на любой шарик — внутри подарок!');
+  }
+
   useEffect(() => {
     let cancelled = false;
     async function boot() {
       setLoading(true);
       try {
-        const stateRes = await getNyState();
+        const stateRes = await getNyState({ track_open: true });
         if (cancelled) return;
         const data = stateRes.data || {};
         setEventOpen(Boolean(data.is_active));
@@ -430,19 +451,20 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
             if (userState === 'gift_opened') {
               restoreOpened(giftRes.data, imageUrl);
               if (initialOpenGift) setShowCert(true);
+            } else if (!data.is_active) {
+              // Акция уже закрыта, но резерв есть — финализируем без повторной ёлки.
+              try {
+                const openRes = await openNyGift();
+                if (cancelled) return;
+                restoreOpened(openRes.data || giftRes.data, imageUrl);
+                if (initialOpenGift) setShowCert(true);
+              } catch {
+                if (cancelled) return;
+                restoreOpened(giftRes.data, imageUrl);
+                if (initialOpenGift) setShowCert(true);
+              }
             } else {
-              setGift(giftRes.data);
-              if (imageUrl) setGiftImageUrl(imageUrl);
-              giftPrefetchRef.current = {
-                promise: Promise.resolve(giftRes.data),
-                data: giftRes.data,
-                imageUrl,
-                error: null,
-              };
-              setPhase('hang');
-              setHint(
-                'Хо-хо-хо! Нажми на шарик, чтобы повесить его на ёлку. Осталось повесить: 4 шарика',
-              );
+              restoreReservedPick(giftRes.data, imageUrl);
             }
           } catch {
             if (!data.is_active && data.event_ended) {
@@ -456,7 +478,6 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
           setHint(
             'Хо-хо-хо! Нажми на шарик, чтобы повесить его на ёлку. Осталось повесить: 4 шарика',
           );
-          void ensureGiftPrefetch().catch(() => {});
         }
       } catch {
         if (!cancelled) showAlert('Не удалось загрузить ивент', 'error');
@@ -521,10 +542,19 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
       let giftData = prefetch?.data || null;
       let imageUrl = prefetch?.imageUrl || '';
       if (!giftData) {
-        giftData = await ensureGiftPrefetch();
+        giftData = prefetch?.promise
+          ? await prefetch.promise
+          : await ensureGiftPrefetch();
         imageUrl = giftPrefetchRef.current?.imageUrl || '';
       }
-      void openNyGift().catch(() => {});
+
+      // Финализация обязательна: без успешного open карточку не показываем.
+      const openRes = await openNyGift();
+      giftData = openRes?.data || giftData;
+      if (!giftData) {
+        throw new Error('empty_gift');
+      }
+
       if (!imageUrl) {
         try {
           imageUrl = rememberBlob(await fetchAuthedMediaUrl('/ny/gift/image'));
@@ -566,9 +596,10 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
    * @param {number} index
    */
   function handleBallTap(index) {
-    if (!eventOpen && phase !== 'gift_opened') return;
     if (phase === 'gift_opened' || phase === 'done' || phase === 'opening') return;
     if (opening || lockRef.current) return;
+    // Вешать шарики можно только пока акция открыта; pick после резерва — даже если окно закрылось.
+    if (phase === 'hang' && !eventOpen) return;
 
     if (phase === 'hang') {
       if (hungFlags[index]) return;
@@ -580,7 +611,10 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
       if (nextHung < ORNAMENTS_REQUIRED) {
         const left = ORNAMENTS_REQUIRED - nextHung;
         setHint(`Отлично! Осталось повесить: ${left} ${pluralBall(left)}`);
-        if (nextHung >= 2) void ensureGiftPrefetch().catch(() => {});
+        // Резерв только ближе к финалу — не забираем сертификат при первом заходе.
+        if (nextHung >= ORNAMENTS_REQUIRED - 1) {
+          void ensureGiftPrefetch().catch(() => {});
+        }
       } else {
         setPhase('pick');
         setHint('Красота! Теперь нажми на любой шарик — внутри подарок!');
@@ -620,7 +654,7 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     );
   }
 
-  const canPlay = eventOpen || phase === 'gift_opened';
+  const canPlay = eventOpen || phase === 'gift_opened' || phase === 'pick' || phase === 'opening';
 
   return (
     <div className={styles.page}>
@@ -745,7 +779,11 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
         </div>
       ) : null}
 
-      {!loading && !eventOpen && phase !== 'gift_opened' ? (
+      {!loading &&
+      !eventOpen &&
+      phase !== 'gift_opened' &&
+      phase !== 'pick' &&
+      phase !== 'opening' ? (
         <div className={styles.overlay}>
           <div className={styles.overlayCard}>
             <p>{eventEnded || noStock ? hint : 'Ивент пока недоступен'}</p>

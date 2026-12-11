@@ -14,6 +14,7 @@ const PANEL_ROUTES = {
   roulette: { page: 'roulette' },
   leaderboard: { page: 'leaderboard' },
   rating: { page: 'leaderboard' },
+  ny_gift: { page: 'ny_gift' },
 };
 
 const PATH_ROUTES = {

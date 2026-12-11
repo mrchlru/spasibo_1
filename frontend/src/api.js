@@ -864,7 +864,8 @@ export const getAllPurchases = (type = null, statusFilter = null, page = 1, perP
 };
 
 // --- NEW YEAR EVENT ---
-export const getNyState = () => apiClient.get('/ny/state', getAuthHeaders());
+export const getNyState = (params = {}) =>
+  apiClient.get('/ny/state', { ...getAuthHeaders(), params });
 
 export const uploadNyPhoto = (file) => {
   const formData = new FormData();

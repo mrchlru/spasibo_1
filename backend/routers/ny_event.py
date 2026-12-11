@@ -50,11 +50,15 @@ class NyPhotoVisibilityPatch(BaseModel):
 
 @router.get("/state")
 async def get_ny_state(
+    track_open: bool = Query(False),
     user: models.User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Состояние ивента и пользователя."""
-    return await ny_event_service.build_state_payload(db, user)
+    """Состояние ивента и пользователя.
+
+    track_open=true — только со страницы ёлки (воронка open_screen).
+    """
+    return await ny_event_service.build_state_payload(db, user, track_open=track_open)
 
 
 @router.post("/photo")
