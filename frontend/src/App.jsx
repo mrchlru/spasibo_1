@@ -39,6 +39,8 @@ import { ThemeAssetsProvider } from './contexts/ThemeAssetsContext';
 import BottomNav from './components/BottomNav';
 import SideNav from './components/SideNav';
 import LoadingScreen from './components/LoadingScreen'; // Страница загрузки
+import NyGiftErrorBoundary from './components/ny/NyGiftErrorBoundary';
+import EmailPromptModal from './components/EmailPromptModal';
 
 // Lazy loading страниц - загружаются только при необходимости
 const RegistrationPage = lazy(() => import('./pages/RegistrationPage'));
@@ -61,8 +63,8 @@ const FairPlayBlockedPage = lazy(() => import('./pages/FairPlayBlockedPage'));
 const TransferPage = lazy(() => import('./pages/TransferPage'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const ReferralPage = lazy(() => import('./pages/ReferralPage'));
+const NewYearGiftPage = lazy(() => import('./pages/NewYearGiftPage'));
 const OnboardingStories = lazy(() => import('./components/OnboardingStories'));
-import EmailPromptModal from './components/EmailPromptModal';
 import AndroidNativeSessionBridge from './pwa/AndroidNativeSessionBridge.jsx';
 import MobileWelcomeGuide from './components/MobileWelcomeGuide.jsx';
 import PushEnablePrompt from './components/PushEnablePrompt.jsx';
@@ -840,6 +842,15 @@ function App() {
           />
         );
         case 'referral': return <ReferralPage onBack={() => navigate('profile')} />;
+        case 'ny_gift':
+          return (
+            <NyGiftErrorBoundary onBack={() => navigate('home')}>
+              <NewYearGiftPage
+                onBack={() => navigate('home')}
+                initialOpenGift={Boolean(window.__nyOpenGift)}
+              />
+            </NyGiftErrorBoundary>
+          );
         case 'bonus_card':
           return (
             <BonusCardPage
@@ -850,7 +861,14 @@ function App() {
             />
           );
         case 'edit_profile': return <EditProfilePage user={user} onBack={() => navigate('profile')} onSaveSuccess={handleProfileSaveSuccess} />;
-        case 'notifications': return <NotificationsPage user={user} onBack={() => navigate('profile')} />;
+        case 'notifications':
+          return (
+            <NotificationsPage
+              user={user}
+              onBack={() => navigate('profile')}
+              onNavigate={navigate}
+            />
+          );
   case 'settings': 
     return (
       <SettingsPage 
@@ -970,8 +988,10 @@ function App() {
   }, [user]); // Зависимость от user, чтобы перезапускать при изменении пользователя
 
   // Создаем переменные, которые четко определяют, когда показывать меню
-  const shouldShowSideNav = user && user.status === 'approved' && isDesktop && !isOnboardingVisible;
-  const shouldShowBottomNav = user && user.status === 'approved' && !isDesktop && !isOnboardingVisible;
+  const shouldShowSideNav =
+    user && user.status === 'approved' && isDesktop && !isOnboardingVisible && page !== 'ny_gift';
+  const shouldShowBottomNav =
+    user && user.status === 'approved' && !isDesktop && !isOnboardingVisible && page !== 'ny_gift';
   
   // Проверяем, показывается ли страница входа или регистрации (для веб-версии)
   const isLoginOrRegistrationPage = !isTelegramWebApp && !user;

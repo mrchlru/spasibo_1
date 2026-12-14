@@ -5,7 +5,10 @@ import { FaBell, FaGift, FaUserEdit, FaInfoCircle, FaExchangeAlt, FaUsers, FaChe
 import { getNotifications, markNotificationRead, markAllNotificationsRead } from '../api';
 import { formatToMsk } from '../utils/dateFormatter';
 
-function NotificationsPage({ user, onBack }) {
+/**
+ * @param {{ user: object, onBack: () => void, onNavigate?: (page: string) => void }} props
+ */
+function NotificationsPage({ user, onBack, onNavigate }) {
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
@@ -18,6 +21,7 @@ function NotificationsPage({ user, onBack }) {
     system: 'system',
     transfer: 'transfer',
     shared_gift: 'shared_gift',
+    ny_gift: 'ny_gift',
   };
 
   const loadNotifications = useCallback(async () => {
@@ -60,6 +64,16 @@ function NotificationsPage({ user, onBack }) {
         console.error('Failed to mark notification as read:', error);
       }
     }
+
+    const clickUrl = String(notification.click_url || '');
+    const goesToNyGift =
+      notification.type === 'ny_gift' ||
+      /[?&]panel=ny_gift\b/i.test(clickUrl) ||
+      /[?&]open=ny_gift\b/i.test(clickUrl);
+    if (goesToNyGift && typeof onNavigate === 'function') {
+      window.__nyOpenGift = true;
+      onNavigate('ny_gift');
+    }
   };
 
   const getNotificationIcon = (type) => {
@@ -72,6 +86,8 @@ function NotificationsPage({ user, onBack }) {
         return <FaExchangeAlt className={styles.notificationIcon} />;
       case 'shared_gift':
         return <FaUsers className={styles.notificationIcon} />;
+      case 'ny_gift':
+        return <FaGift className={styles.notificationIcon} />;
       case 'system':
         return <FaInfoCircle className={styles.notificationIcon} />;
       default:
@@ -117,6 +133,7 @@ function NotificationsPage({ user, onBack }) {
     { key: 'profile', label: 'Профиль' },
     { key: 'transfer', label: 'Переводы' },
     { key: 'shared_gift', label: 'Совместные' },
+    { key: 'ny_gift', label: 'НГ подарок' },
     { key: 'system', label: 'Система' },
   ];
 

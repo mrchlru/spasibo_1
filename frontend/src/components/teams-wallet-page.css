@@ -94,6 +94,11 @@
   color: #111111 !important;
 }
 
+/* Светлая страница карты: сумма списания не должна становиться белой. */
+.teams-wallet-page.teams-wallet-light .history-amount.minus {
+  color: #202020;
+}
+
 .teams-wallet-page .history-more {
   margin-top: 8px;
 }
