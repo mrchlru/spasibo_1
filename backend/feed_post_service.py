@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -13,6 +14,7 @@ import crud
 import models
 import schemas
 from avatar_service import resolve_public_avatar_url
+from database import AsyncSessionLocal
 from object_storage import delete_object_key, public_url_to_object_key
 
 logger = logging.getLogger(__name__)
@@ -21,6 +23,35 @@ logger = logging.getLogger(__name__)
 async def _invalidate_feed_cache(reason: str) -> None:
     """Сбрасывает клиентский Redis-кэш ленты у всех пользователей."""
     await crud._invalidate_feed_and_leaderboard(reason)
+
+
+async def _run_feed_post_broadcast(post_id: int) -> None:
+    """Фоновая рассылка уведомлений по новости (отдельная сессия БД)."""
+    try:
+        async with AsyncSessionLocal() as db:
+            post = await get_feed_post_by_id(db, post_id)
+            if post is None or post.is_deleted or not post.is_published:
+                return
+            await _broadcast_feed_post_published(db, post)
+            await db.commit()
+            await _invalidate_feed_cache("публикация новости ленты")
+    except Exception:
+        logger.exception("Фоновая рассылка новости feed_post_id=%s упала", post_id)
+
+
+def _schedule_feed_post_broadcast(post_id: int) -> None:
+    """Не блокирует HTTP-ответ массовой рассылкой push."""
+    task = asyncio.create_task(_run_feed_post_broadcast(post_id))
+
+    def _log_failure(done_task: asyncio.Task) -> None:
+        if done_task.cancelled():
+            return
+        try:
+            done_task.result()
+        except Exception:
+            logger.exception("Задача рассылки новости feed_post_id=%s завершилась с ошибкой", post_id)
+
+    task.add_done_callback(_log_failure)
 
 _FEED_OBJECT_PREFIXES = ("feed-posts/images/", "feed-posts/documents/", "feed-posts/videos/")
 
@@ -199,9 +230,8 @@ async def create_publisher_feed_post(
 
     loaded = await get_feed_post_by_id(db, post.id)
     if loaded and loaded.is_published:
-        await _broadcast_feed_post_published(db, loaded)
-        await db.commit()
         await _invalidate_feed_cache("публикация новости ленты")
+        _schedule_feed_post_broadcast(loaded.id)
     return loaded or post
 
 
@@ -263,9 +293,8 @@ async def publish_feed_post(
 
     loaded = await get_feed_post_by_id(db, post.id)
     if loaded:
-        await _broadcast_feed_post_published(db, loaded)
-        await db.commit()
         await _invalidate_feed_cache("публикация новости ленты")
+        _schedule_feed_post_broadcast(loaded.id)
     return loaded or post
 
 

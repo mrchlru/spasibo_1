@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from sqlalchemy import select
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import crud
 import models
+from database import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
@@ -84,3 +86,30 @@ async def notify_market_discount(
         len(user_ids),
     )
     return len(user_ids)
+
+
+async def _run_market_discount_notify(item_id: int) -> None:
+    """Фоновая рассылка скидки в отдельной сессии БД."""
+    try:
+        async with AsyncSessionLocal() as db:
+            item = await db.get(models.MarketItem, item_id)
+            if item is None:
+                return
+            await notify_market_discount(db, item)
+    except Exception:
+        logger.exception("Фоновая рассылка скидки item_id=%s упала", item_id)
+
+
+def schedule_market_discount_notify(item_id: int) -> None:
+    """Ставит рассылку скидки в фон — не блокирует сохранение товара."""
+    task = asyncio.create_task(_run_market_discount_notify(item_id))
+
+    def _log_failure(done_task: asyncio.Task) -> None:
+        if done_task.cancelled():
+            return
+        try:
+            done_task.result()
+        except Exception:
+            logger.exception("Задача рассылки скидки item_id=%s завершилась с ошибкой", item_id)
+
+    task.add_done_callback(_log_failure)

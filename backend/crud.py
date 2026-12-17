@@ -1552,13 +1552,16 @@ async def admin_create_market_item(db: AsyncSession, item: schemas.MarketItemCre
         try:
             import market_notification_service
 
-            await market_notification_service.notify_market_discount(
-                db,
+            if market_notification_service.should_notify_market_discount(
+                None,
                 created_item_with_codes,
-            )
+            ):
+                market_notification_service.schedule_market_discount_notify(
+                    created_item_with_codes.id,
+                )
         except Exception as exc:
             logger.warning(
-                "Не удалось отправить уведомление о скидке (create item %s): %s",
+                "Не удалось поставить уведомление о скидке (create item %s): %s",
                 db_item.id,
                 exc,
             )
@@ -1712,13 +1715,12 @@ async def admin_update_market_item(db: AsyncSession, item_id: int, item_data: sc
                  item_before_update,
                  updated_item_with_codes,
              ):
-                 await market_notification_service.notify_market_discount(
-                     db,
-                     updated_item_with_codes,
+                 market_notification_service.schedule_market_discount_notify(
+                     updated_item_with_codes.id,
                  )
          except Exception as exc:
              logger.warning(
-                 "Не удалось отправить уведомление о скидке (update item %s): %s",
+                 "Не удалось поставить уведомление о скидке (update item %s): %s",
                  item_id,
                  exc,
              )

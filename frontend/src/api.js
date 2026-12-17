@@ -204,13 +204,19 @@ export const getFeed = ({ offset = 0, limit = 20 } = {}) =>
   });
 
 export const createFeedPost = (payload) =>
-  apiClient.post('/feed-posts', payload, getAuthHeaders());
+  apiClient.post('/feed-posts', payload, {
+    ...getAuthHeaders(),
+    timeout: 60000,
+  });
 
 export const updateFeedPost = (postId, payload) =>
   apiClient.put(`/feed-posts/${postId}`, payload, getAuthHeaders());
 
 export const publishFeedPost = (postId) =>
-  apiClient.post(`/feed-posts/${postId}/publish`, {}, getAuthHeaders());
+  apiClient.post(`/feed-posts/${postId}/publish`, {}, {
+    ...getAuthHeaders(),
+    timeout: 60000,
+  });
 
 export const pinFeedPost = (postId) =>
   apiClient.post(`/feed-posts/${postId}/pin`, {}, getAuthHeaders());
@@ -343,7 +349,10 @@ export const addPointsToAll = (data) =>
   apiClient.post('/admin/add-points', data, getAuthHeaders());
 
 export const createMarketItem = (itemData) =>
-  apiClient.post('/admin/market-items', itemData, getAuthHeaders());
+  apiClient.post('/admin/market-items', itemData, {
+    ...getAuthHeaders(),
+    timeout: 60000,
+  });
 
 export const getBanners = () => apiClient.get('/banners');
 
@@ -415,7 +424,10 @@ export const reorderMarketItems = (orderedIds) =>
   );
 
 export const updateMarketItem = (itemId, itemData) =>
-  apiClient.put(`/admin/market-items/${itemId}`, itemData, getAuthHeaders());
+  apiClient.put(`/admin/market-items/${itemId}`, itemData, {
+    ...getAuthHeaders(),
+    timeout: 60000,
+  });
 
 export const archiveMarketItem = (itemId) =>
   apiClient.delete(`/admin/market-items/${itemId}`, getAuthHeaders());
