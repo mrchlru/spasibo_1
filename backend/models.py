@@ -500,6 +500,9 @@ class NyEventSettings(Base):
         Boolean, default=False, server_default="false", nullable=False
     )
     low_stock_threshold: Mapped[int] = mapped_column(Integer, default=20, server_default="20", nullable=False)
+    force_ended: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), default=func.now(), onupdate=func.now(), nullable=False
     )

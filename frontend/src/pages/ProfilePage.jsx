@@ -7,11 +7,12 @@ import PageLayout from '../components/PageLayout';
 import { ProfileFavoritesStrip } from '../components/ProfileFavoritesStrip';
 import { ProfilePurchasesStrip } from '../components/ProfilePurchasesStrip';
 import { formatDateForDisplay } from '../utils/dateFormatter';
-import { getUnreadNotificationCount } from '../api';
+import { getNyState, getUnreadNotificationCount } from '../api';
 import { canShowReferralEntry } from '../pwa/referralCampaign.js';
 
 function ProfilePage({ user, telegramPhotoUrl, onNavigate, onPurchaseSuccess, referral = null }) {
   const [unreadCount, setUnreadCount] = useState(0);
+  const [showNyEntry, setShowNyEntry] = useState(false);
   const showReferralBanner = useMemo(
     () => canShowReferralEntry(referral),
     [referral],
@@ -23,6 +24,28 @@ function ProfilePage({ user, telegramPhotoUrl, onNavigate, onPurchaseSuccess, re
       .then(res => setUnreadCount(res.data.unread_count || 0))
       .catch(() => {});
   }, [user]);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setShowNyEntry(false);
+      return undefined;
+    }
+    let cancelled = false;
+    void getNyState()
+      .then((response) => {
+        if (!cancelled) {
+          setShowNyEntry(Boolean(response.data?.profile_entry_visible));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setShowNyEntry(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   // --- 1. ГЛАВНОЕ ИСПРАВЛЕНИЕ: Добавляем проверку на наличие user ---
   if (!user) {
@@ -75,19 +98,21 @@ function ProfilePage({ user, telegramPhotoUrl, onNavigate, onPurchaseSuccess, re
         </button>
       )}
 
-      <button
-        type="button"
-        className={styles.referralBanner}
-        onClick={() => {
-          window.__nyOpenGift = true;
-          onNavigate('ny_gift');
-        }}
-      >
-        <span className={styles.referralBannerTitle}>🎁 Мои подарки</span>
-        <span className={styles.referralBannerText}>
-          Новогодняя ёлка и сертификат
-        </span>
-      </button>
+      {showNyEntry ? (
+        <button
+          type="button"
+          className={styles.referralBanner}
+          onClick={() => {
+            window.__nyOpenGift = true;
+            onNavigate('ny_gift');
+          }}
+        >
+          <span className={styles.referralBannerTitle}>🎁 Мои подарки</span>
+          <span className={styles.referralBannerText}>
+            Новогодняя ёлка и сертификат
+          </span>
+        </button>
+      ) : null}
 
       {/* --- 2. ИСПРАВЛЕНИЕ ВЕРСТКИ: Все <p> теперь внутри .card --- */}
       {hasLimit && (

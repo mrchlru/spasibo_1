@@ -919,6 +919,9 @@ export const getAdminNySettings = () => apiClient.get('/admin/ny/settings', getA
 export const patchAdminNySettings = (payload) =>
   apiClient.patch('/admin/ny/settings', payload, getAuthHeaders());
 
+export const forceEndAdminNyEvent = () =>
+  apiClient.post('/admin/ny/settings/force-end', {}, getAuthHeaders());
+
 export const uploadAdminNyCertificates = ({ files, linksJson, linksCsv, comment }) => {
   const formData = new FormData();
   (files || []).forEach((file) => formData.append('files', file));

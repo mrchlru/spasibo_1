@@ -143,8 +143,15 @@ async def get_or_create_settings(db: AsyncSession) -> models.NyEventSettings:
     return settings
 
 
+def is_force_ended(settings: models.NyEventSettings) -> bool:
+    """True, если админ жёстко завершил ивент (без grace и без входа из профиля)."""
+    return bool(getattr(settings, "force_ended", False))
+
+
 def is_event_window_open(settings: models.NyEventSettings, *, now: datetime | None = None) -> bool:
     """True, если ивент включён и текущее время попадает в период."""
+    if is_force_ended(settings):
+        return False
     if not settings.is_active:
         return False
     current = now or _utcnow()
@@ -157,6 +164,8 @@ def is_event_window_open(settings: models.NyEventSettings, *, now: datetime | No
 
 def banner_grace_ends_at(settings: models.NyEventSettings) -> datetime | None:
     """До какой даты (UTC naive) ещё показывать плашку после окончания акции."""
+    if is_force_ended(settings):
+        return None
     if settings.ends_at is None:
         return None
     return settings.ends_at + timedelta(days=_BANNER_AFTER_END_DAYS)
@@ -164,6 +173,8 @@ def banner_grace_ends_at(settings: models.NyEventSettings) -> datetime | None:
 
 def is_banner_visible(settings: models.NyEventSettings, *, now: datetime | None = None) -> bool:
     """Плашка на главной: пока ивент открыт или в течение 2 недель после ends_at."""
+    if is_force_ended(settings):
+        return False
     current = now or _utcnow()
     if is_event_window_open(settings, now=current):
         return True
@@ -171,6 +182,11 @@ def is_banner_visible(settings: models.NyEventSettings, *, now: datetime | None 
     if grace_until is None:
         return False
     return settings.ends_at is not None and settings.ends_at < current <= grace_until
+
+
+def is_profile_entry_visible(settings: models.NyEventSettings) -> bool:
+    """Кнопка «Мои подарки» в профиле: скрывается только при жёстком завершении."""
+    return not is_force_ended(settings)
 
 
 def resolve_user_state(participant: models.NyParticipant | None) -> str:
@@ -224,9 +240,11 @@ async def build_state_payload(
     user_state = resolve_user_state(participant)
     now = _utcnow()
     event_open = is_event_window_open(settings, now=now)
-    event_ended = bool(settings.ends_at and now > settings.ends_at)
+    force_ended = is_force_ended(settings)
+    event_ended = force_ended or bool(settings.ends_at and now > settings.ends_at)
     grace_until = banner_grace_ends_at(settings)
     show_banner = is_banner_visible(settings, now=now)
+    show_profile_entry = is_profile_entry_visible(settings)
     if track_open:
         await _write_log(db, user_id=user.id, event_type="open_screen", payload={"state": user_state})
         await db.commit()
@@ -239,6 +257,7 @@ async def build_state_payload(
     return {
         "is_active": event_open,
         "event_ended": event_ended and not event_open,
+        "force_ended": force_ended,
         "starts_at": _utc_iso(settings.starts_at),
         "ends_at": _utc_iso(settings.ends_at),
         "banner_until": _utc_iso(grace_until),
@@ -252,6 +271,7 @@ async def build_state_payload(
         "gift_opened_at": _utc_iso(participant.gift_opened_at) if participant else None,
         "banner_visible": show_banner,
         "banner_subtitle": subtitle,
+        "profile_entry_visible": show_profile_entry,
     }
 
 
@@ -777,6 +797,7 @@ def serialize_settings(settings: models.NyEventSettings) -> dict[str, Any]:
     """Публичное представление настроек с UTC-Z датами."""
     return {
         "is_active": settings.is_active,
+        "force_ended": is_force_ended(settings),
         "starts_at": _utc_iso(settings.starts_at),
         "ends_at": _utc_iso(settings.ends_at),
         "taps_required": settings.taps_required,
@@ -785,6 +806,7 @@ def serialize_settings(settings: models.NyEventSettings) -> dict[str, Any]:
         "updated_at": _utc_iso(settings.updated_at),
         "window_open": is_event_window_open(settings),
         "banner_until": _utc_iso(banner_grace_ends_at(settings)),
+        "profile_entry_visible": is_profile_entry_visible(settings),
     }
 
 
@@ -802,6 +824,7 @@ async def update_settings(
         "taps_required",
         "photo_moderation_required",
         "low_stock_threshold",
+        "force_ended",
     ):
         if field not in payload:
             continue
@@ -825,12 +848,38 @@ async def update_settings(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Дата окончания должна быть позже даты начала",
         )
+    # Повторный запуск снимает жёсткое завершение.
+    if settings.is_active and settings.force_ended:
+        settings.force_ended = False
     settings.updated_at = _utcnow()
     await _write_log(
         db,
         user_id=admin.id if admin.id > 0 else None,
         event_type="admin_action",
         payload={"action": "update_settings", "data": _json_safe(payload)},
+    )
+    await db.commit()
+    await db.refresh(settings)
+    return settings
+
+
+async def force_end_event(
+    db: AsyncSession,
+    admin: models.User,
+) -> models.NyEventSettings:
+    """Жёстко завершает ивент: без grace-плашки и без кнопки в профиле."""
+    settings = await get_or_create_settings(db)
+    now = _utcnow()
+    settings.force_ended = True
+    settings.is_active = False
+    if settings.ends_at is None or settings.ends_at > now:
+        settings.ends_at = now
+    settings.updated_at = now
+    await _write_log(
+        db,
+        user_id=admin.id if admin.id > 0 else None,
+        event_type="admin_action",
+        payload={"action": "force_end"},
     )
     await db.commit()
     await db.refresh(settings)

@@ -30,6 +30,7 @@ class NySettingsUpdate(BaseModel):
     taps_required: Optional[int] = Field(default=None, ge=1, le=50)
     photo_moderation_required: Optional[bool] = None
     low_stock_threshold: Optional[int] = Field(default=None, ge=0, le=100000)
+    force_ended: Optional[bool] = None
 
 
 class NyCertificatePatch(BaseModel):
@@ -181,6 +182,16 @@ async def admin_patch_ny_settings(
         admin,
         payload.model_dump(exclude_unset=True),
     )
+    return ny_event_service.serialize_settings(settings)
+
+
+@admin_router.post("/settings/force-end")
+async def admin_force_end_ny_event(
+    admin: models.User = Depends(get_current_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Жёстко завершает ивент: без 14-дневной плашки и без кнопки в профиле."""
+    settings = await ny_event_service.force_end_event(db, admin)
     return ny_event_service.serialize_settings(settings)
 
 

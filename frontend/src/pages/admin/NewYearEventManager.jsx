@@ -5,6 +5,7 @@ import {
   deleteAdminNyCertificate,
   exportAdminNyStatsCsv,
   fetchAuthedMediaUrl,
+  forceEndAdminNyEvent,
   getAdminNyCertificates,
   getAdminNyPhotos,
   getAdminNySettings,
@@ -32,6 +33,7 @@ function NewYearEventManager() {
   const [tab, setTab] = useState('certificates');
   const [settings, setSettings] = useState(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [forceEnding, setForceEnding] = useState(false);
   const [certs, setCerts] = useState([]);
   const [certFilter, setCertFilter] = useState('');
   const [certQuery, setCertQuery] = useState('');
@@ -196,6 +198,27 @@ function NewYearEventManager() {
     }
   }
 
+  async function handleForceEnd() {
+    if (
+      !window.confirm(
+        'Жёстко завершить ивент? Плашка на главной и кнопка в профиле пропадут сразу (без 14 дней).',
+      )
+    ) {
+      return;
+    }
+    setForceEnding(true);
+    try {
+      const response = await forceEndAdminNyEvent();
+      setSettings(response.data);
+      showAlert('Ивент жёстко завершён', 'success');
+    } catch (error) {
+      const detail = error.response?.data?.detail;
+      showAlert(typeof detail === 'string' ? detail : 'Не удалось завершить', 'error');
+    } finally {
+      setForceEnding(false);
+    }
+  }
+
   function toLocalInput(value) {
     if (!value) return '';
     // API отдаёт UTC с Z — показываем в локальном времени админа.
@@ -273,11 +296,25 @@ function NewYearEventManager() {
             Механика: украсить ёлку (4 шарика) → тап по шарику выдаёт сертификат (всегда
             выигрыш). Claim только при открытии. Сброс открытого подарка отключает
             сертификат (в банк не возвращает). Плашка на главной после окончания ещё 14
-            дней, затем только профиль. Даты в UTC. Окно сейчас:{' '}
+            дней, затем только профиль. Жёсткое завершение сразу убирает плашку и кнопку
+            в профиле. Даты в UTC. Окно сейчас:{' '}
             {settings.window_open ? 'открыто' : 'закрыто'}
+            {settings.force_ended ? ' · жёстко завершён' : ''}
           </p>
           <button type="submit" className={styles.gridButton} disabled={savingSettings}>
             {savingSettings ? 'Сохранение…' : 'Сохранить'}
+          </button>
+          <button
+            type="button"
+            className={styles.gridButton}
+            disabled={forceEnding || Boolean(settings.force_ended)}
+            onClick={() => void handleForceEnd()}
+          >
+            {settings.force_ended
+              ? 'Уже жёстко завершён'
+              : forceEnding
+                ? 'Завершение…'
+                : 'Жёстко завершить'}
           </button>
         </form>
       ) : null}
