@@ -1082,8 +1082,9 @@ async def list_certificates(
     batch_id: int | None = None,
     q: str | None = None,
     page: int = 1,
-    page_size: int = 50,
+    page_size: int = 40,
 ) -> dict[str, Any]:
+    """Возвращает страницу сертификатов для админки."""
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
     query = select(models.NyCertificate)

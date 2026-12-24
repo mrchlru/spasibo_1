@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import styles from '../AdminPage.module.css';
 import localStyles from './NewYearEventManager.module.css';
 import {
@@ -16,6 +16,7 @@ import {
   uploadAdminNyCertificates,
 } from '../../api';
 import { useModalAlert } from '../../contexts/ModalAlertContext';
+import { useInfiniteScroll } from '../../hooks/useInfiniteScroll';
 import { downloadExcelBlob } from '../../utils/downloadBlob';
 
 const TABS = [
@@ -24,6 +25,8 @@ const TABS = [
   { id: 'photos', label: 'Участники' },
   { id: 'settings', label: 'Настройки' },
 ];
+
+const CERT_PAGE_SIZE = 40;
 
 /**
  * Админ-раздел новогоднего ивента.
@@ -37,6 +40,12 @@ function NewYearEventManager() {
   const [certs, setCerts] = useState([]);
   const [certFilter, setCertFilter] = useState('');
   const [certQuery, setCertQuery] = useState('');
+  const [certPage, setCertPage] = useState(1);
+  const [certTotal, setCertTotal] = useState(0);
+  const [certsHasMore, setCertsHasMore] = useState(false);
+  const [certsLoading, setCertsLoading] = useState(false);
+  const [certsLoadingMore, setCertsLoadingMore] = useState(false);
+  const certsRequestId = useRef(0);
   const [stats, setStats] = useState(null);
   const [photos, setPhotos] = useState([]);
   const [thumbMap, setThumbMap] = useState({});
@@ -51,25 +60,81 @@ function NewYearEventManager() {
     setSettings(response.data);
   }
 
+  /**
+   * Загружает первую страницу сертификатов текущей вкладки.
+   */
   async function refreshCerts() {
-    const response = await getAdminNyCertificates({
-      status: certFilter || undefined,
-      q: certQuery || undefined,
-      page: 1,
-    });
-    setCerts(response.data.items || []);
-    const next = {};
-    await Promise.all(
-      (response.data.items || []).slice(0, 40).map(async (item) => {
-        try {
-          next[item.id] = await fetchAuthedMediaUrl(item.thumb_url);
-        } catch {
-          /* ignore */
-        }
-      }),
-    );
-    setThumbMap((prev) => ({ ...prev, ...next }));
+    const requestId = certsRequestId.current + 1;
+    certsRequestId.current = requestId;
+    setCertsLoading(true);
+    try {
+      const response = await getAdminNyCertificates({
+        status: certFilter || undefined,
+        q: certQuery || undefined,
+        page: 1,
+        page_size: CERT_PAGE_SIZE,
+      });
+      if (requestId !== certsRequestId.current) {
+        return;
+      }
+      const items = response.data.items || [];
+      const total = Number(response.data.total || 0);
+      const pageSize = Number(response.data.page_size || CERT_PAGE_SIZE);
+      setCerts(items);
+      setCertPage(1);
+      setCertTotal(total);
+      setCertsHasMore(items.length < total);
+    } finally {
+      if (requestId === certsRequestId.current) {
+        setCertsLoading(false);
+      }
+    }
   }
+
+  /**
+   * Догружает следующую страницу сертификатов при скролле.
+   */
+  const loadMoreCerts = useCallback(async () => {
+    if (certsLoading || certsLoadingMore || !certsHasMore) {
+      return;
+    }
+    const requestId = certsRequestId.current;
+    const nextPage = certPage + 1;
+    setCertsLoadingMore(true);
+    try {
+      const response = await getAdminNyCertificates({
+        status: certFilter || undefined,
+        q: certQuery || undefined,
+        page: nextPage,
+        page_size: CERT_PAGE_SIZE,
+      });
+      if (requestId !== certsRequestId.current) {
+        return;
+      }
+      const items = response.data.items || [];
+      const total = Number(response.data.total || 0);
+      const pageSize = Number(response.data.page_size || CERT_PAGE_SIZE);
+      setCerts((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...items.filter((item) => !seen.has(item.id))];
+      });
+      setCertPage(nextPage);
+      setCertTotal(total);
+      setCertsHasMore(nextPage * pageSize < total && items.length > 0);
+    } catch {
+      showAlert('Не удалось догрузить сертификаты', 'error');
+    } finally {
+      if (requestId === certsRequestId.current) {
+        setCertsLoadingMore(false);
+      }
+    }
+  }, [certFilter, certPage, certQuery, certsHasMore, certsLoading, certsLoadingMore, showAlert]);
+
+  const loadMoreCertsRef = useInfiniteScroll({
+    hasMore: tab === 'certificates' && certsHasMore,
+    isLoading: certsLoading || certsLoadingMore,
+    onLoadMore: loadMoreCerts,
+  });
 
   async function refreshStats() {
     const response = await getAdminNyStats();
@@ -95,8 +160,12 @@ function NewYearEventManager() {
   }
 
   useEffect(() => {
+    if (tab !== 'settings') {
+      return undefined;
+    }
     void refreshSettings().catch(() => showAlert('Не удалось загрузить настройки', 'error'));
-  }, [showAlert]);
+    return undefined;
+  }, [tab, showAlert]);
 
   useEffect(() => {
     if (tab === 'certificates') {
@@ -108,6 +177,7 @@ function NewYearEventManager() {
     if (tab === 'photos') {
       void refreshPhotos().catch(() => showAlert('Не удалось загрузить фото', 'error'));
     }
+    // Список и превью грузятся только после входа в раздел ивента и на нужной вкладке.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, certFilter]);
 
@@ -244,6 +314,10 @@ function NewYearEventManager() {
           </button>
         ))}
       </div>
+
+      {tab === 'settings' && !settings ? (
+        <p className={localStyles.hint}>Загрузка настроек…</p>
+      ) : null}
 
       {tab === 'settings' && settings ? (
         <form className={localStyles.form} onSubmit={saveSettings}>
@@ -382,14 +456,24 @@ function NewYearEventManager() {
               value={certQuery}
               onChange={(e) => setCertQuery(e.target.value)}
             />
-            <button type="button" onClick={() => refreshCerts()}>
+            <button
+              type="button"
+              onClick={() => {
+                void refreshCerts().catch(() => showAlert('Не удалось загрузить сертификаты', 'error'));
+              }}
+            >
               Найти
             </button>
           </div>
+          <p className={localStyles.hint}>
+            {certsLoading
+              ? 'Загрузка сертификатов…'
+              : `Показано ${certs.length} из ${certTotal}`}
+          </p>
           <div className={localStyles.certGrid}>
             {certs.map((cert) => (
               <div key={cert.id} className={localStyles.certCard}>
-                {thumbMap[cert.id] ? <img src={thumbMap[cert.id]} alt="" /> : <div className={localStyles.ph} />}
+                <CertThumb thumbUrl={cert.thumb_url} placeholderClass={localStyles.ph} />
                 <div>
                   <b>#{cert.id}</b> · {cert.status}
                   <div>{cert.title || cert.original_filename || cert.nominal || '—'}</div>
@@ -454,6 +538,10 @@ function NewYearEventManager() {
               </div>
             ))}
           </div>
+          {certsHasMore ? (
+            <div ref={loadMoreCertsRef} className={localStyles.loadMoreSentinel} aria-hidden="true" />
+          ) : null}
+          {certsLoadingMore ? <p className={localStyles.hint}>Догружаем сертификаты…</p> : null}
         </div>
       ) : null}
 
@@ -566,6 +654,69 @@ function NewYearEventManager() {
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Превью сертификата: качает картинку только когда карточка почти на экране.
+ */
+function CertThumb({ thumbUrl, placeholderClass }) {
+  const nodeRef = useRef(null);
+  const [src, setSrc] = useState(null);
+
+  useEffect(() => {
+    setSrc(null);
+    const node = nodeRef.current;
+    if (!node || !thumbUrl) {
+      return undefined;
+    }
+    let cancelled = false;
+    let objectUrl = null;
+    const loadThumb = () => {
+      void fetchAuthedMediaUrl(thumbUrl)
+        .then((url) => {
+          if (cancelled) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          objectUrl = url;
+          setSrc(url);
+        })
+        .catch(() => {});
+    };
+    if (typeof IntersectionObserver === 'undefined') {
+      loadThumb();
+      return () => {
+        cancelled = true;
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+        }
+      };
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) {
+          return;
+        }
+        observer.disconnect();
+        loadThumb();
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(node);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [thumbUrl]);
+
+  return (
+    <div ref={nodeRef} className={localStyles.thumbWrap}>
+      {src ? <img src={src} alt="" /> : <div className={placeholderClass} />}
     </div>
   );
 }

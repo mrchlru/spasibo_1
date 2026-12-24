@@ -113,6 +113,11 @@
   align-items: start;
 }
 
+.thumbWrap {
+  width: 72px;
+  height: 72px;
+}
+
 .certCard img,
 .photoCard img,
 .ph {
@@ -163,6 +168,10 @@
   border-radius: 14px;
   padding: 12px;
   font-weight: 700;
+}
+
+.loadMoreSentinel {
+  height: 1px;
 }
 
 .tableWrap {

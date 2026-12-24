@@ -254,16 +254,18 @@ async def admin_list_certificates(
     batch: Optional[int] = Query(None),
     q: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
+    page_size: int = Query(40, ge=1, le=100),
     _: models.User = Depends(get_current_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Список сертификатов."""
+    """Список сертификатов с пагинацией."""
     return await ny_event_service.list_certificates(
         db,
         status_filter=status,
         batch_id=batch,
         q=q,
         page=page,
+        page_size=page_size,
     )
 
 
