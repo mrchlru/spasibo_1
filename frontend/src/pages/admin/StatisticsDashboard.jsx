@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import styles from './StatisticsDashboard.module.css';
-import { FaChartBar, FaHourglassHalf, FaStar, FaChartLine, FaUsersSlash, FaCoins, FaChartPie, FaFileExcel, FaClock, FaHeart, FaMobileAlt, FaPaperPlane } from 'react-icons/fa';
+import { FaChartBar, FaHourglassHalf, FaStar, FaChartLine, FaUsersSlash, FaCoins, FaChartPie, FaFileExcel, FaClock, FaHeart, FaMobileAlt, FaPaperPlane, FaShoppingBag } from 'react-icons/fa';
 import DateRangePicker from '../../components/DateRangePicker';
 import { exportConsolidatedReport } from '../../api';
 import { downloadExcelBlob } from '../../utils/downloadBlob';
@@ -12,6 +12,7 @@ import GeneralStats from './stats/GeneralStats';
 import HourlyActivityPage from './stats/HourlyActivityPage';
 import UserEngagementPage from './stats/UserEngagementPage';
 import PopularItemsPage from './stats/PopularItemsPage';
+import PurchaseReportPage from './stats/PurchaseReportPage';
 import FavoriteItemsPage from './stats/FavoriteItemsPage';
 import InactiveUsersPage from './stats/InactiveUsersPage';
 import EconomyBalancePage from './stats/EconomyBalancePage';
@@ -54,6 +55,7 @@ const StatisticsDashboard = () => {
         { id: 'ratio', label: 'Акт/Неакт', icon: <FaChartPie />, dateDependent: false },
         { id: 'engagement', label: 'Лидеры', icon: <FaStar />, dateDependent: false },
         { id: 'popular', label: 'Товары', icon: <FaChartLine />, dateDependent: false },
+        { id: 'purchases', label: 'Покупки', icon: <FaShoppingBag />, dateDependent: false },
         { id: 'favorites', label: 'Избранное', icon: <FaHeart />, dateDependent: false },
         { id: 'inactive', label: 'Неактивные', icon: <FaUsersSlash />, dateDependent: false },
         { id: 'economy', label: 'Экономика', icon: <FaCoins />, dateDependent: false },
@@ -74,6 +76,7 @@ const StatisticsDashboard = () => {
             case 'ratio': return <ActiveUserRatioPage />;
             case 'engagement': return <UserEngagementPage />;
             case 'popular': return <PopularItemsPage />;
+            case 'purchases': return <PurchaseReportPage />;
             case 'favorites': return <FavoriteItemsPage />;
             case 'inactive': return <InactiveUsersPage />;
             case 'economy': return <EconomyBalancePage />;

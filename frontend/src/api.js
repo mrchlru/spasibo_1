@@ -570,6 +570,16 @@ export const getPopularItemsStats = () => {
   return apiClient.get('/admin/statistics/popular_items', getAuthHeaders());
 };
 
+export const getPurchaseReport = () =>
+  apiClient.get('/admin/statistics/purchases', getAuthHeaders());
+
+export const exportPurchaseReport = () =>
+  apiClient.get('/admin/statistics/purchases/export', {
+    ...getAuthHeaders(),
+    responseType: 'blob',
+    timeout: 120000,
+  });
+
 export const getFavoriteItemsStats = () => {
   return apiClient.get('/admin/statistics/favorite_items', getAuthHeaders());
 };

@@ -856,7 +856,7 @@ async def create_purchase(
         user.balance -= item.price
         item.stock -= 1
 
-    db_purchase = models.Purchase(user_id=user.id, item_id=pr.item_id)
+    db_purchase = models.Purchase(user_id=user.id, item_id=pr.item_id, price_paid=item.price)
     db.add(db_purchase)
     if 'code_to_issue' in locals() and code_to_issue:
         await db.flush()
@@ -986,7 +986,7 @@ async def create_local_gift(
     user.reserved_balance += item.price
     
     # Создаем запись о покупке
-    db_purchase = models.Purchase(user_id=user.id, item_id=pr.item_id)
+    db_purchase = models.Purchase(user_id=user.id, item_id=pr.item_id, price_paid=item.price)
     db.add(db_purchase)
     await db.flush()  # Получаем ID покупки
     
@@ -4595,7 +4595,8 @@ async def accept_shared_gift_invitation(db: AsyncSession, invitation_id: int, us
     # Создаем покупку только для покупателя
     purchase_buyer = models.Purchase(
         user_id=invitation.buyer_id,
-        item_id=invitation.item_id
+        item_id=invitation.item_id,
+        price_paid=item.price,
     )
     db.add(purchase_buyer)
     

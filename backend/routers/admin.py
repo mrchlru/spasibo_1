@@ -846,6 +846,70 @@ async def get_popular_items(db: AsyncSession = Depends(get_db)):
     return {"items": popular_items_schema}
 
 
+@router.get("/statistics/purchases")
+async def get_purchase_report(db: AsyncSession = Depends(get_db)):
+    """Сводка покупок и товаров за всё время для админ-статистики."""
+    import purchase_report_service
+
+    report = await purchase_report_service.build_purchase_report(db)
+    return {
+        "totals": report["totals"],
+        "items": report["items"],
+        "months": report["months"],
+        "price_note": report["price_note"],
+    }
+
+
+@router.get("/statistics/purchases/export")
+async def export_purchase_report(db: AsyncSession = Depends(get_db)):
+    """Excel: детализация покупок, сводка товаров и разбивка по месяцам."""
+    import purchase_report_service
+
+    report = await purchase_report_service.build_purchase_report(db)
+    output = io.BytesIO()
+    workbook = Workbook()
+    ws_note = workbook.active
+    ws_note.title = "Пояснение"
+    totals = report["totals"]
+    ws_note.append(["Метрика", "Значение"])
+    ws_note.append(["Покупок всего", totals["purchases_total"]])
+    ws_note.append(["Учтено в сводке", totals["purchases_counted"]])
+    ws_note.append(["Спасибок", totals["spasibo_total"]])
+    ws_note.append(["Покупателей", totals["buyers_count"]])
+    ws_note.append(["Товаров", totals["items_count"]])
+    ws_note.append(["Строк с текущей ценой", totals["historical_price_rows"]])
+    ws_note.append(["Пояснение", report["price_note"]])
+    _autosize_worksheet_columns(ws_note)
+
+    _append_dict_rows_sheet(
+        workbook,
+        "Детализация",
+        purchase_report_service.detail_export_rows(report),
+    )
+    _append_dict_rows_sheet(
+        workbook,
+        "Сводка товаров",
+        purchase_report_service.item_export_rows(report),
+    )
+    _append_dict_rows_sheet(
+        workbook,
+        "По месяцам",
+        purchase_report_service.month_export_rows(report),
+    )
+    _append_dict_rows_sheet(
+        workbook,
+        "Товары по месяцам",
+        purchase_report_service.item_month_export_rows(report),
+    )
+    workbook.save(output)
+    output.seek(0)
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=purchases_report.xlsx"},
+    )
+
+
 @router.get("/statistics/favorite_items", response_model=schemas.FavoriteItemsStats)
 async def get_favorite_items_statistics(
     limit: int = 20,

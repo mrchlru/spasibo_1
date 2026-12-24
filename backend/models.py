@@ -159,6 +159,7 @@ class Purchase(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     item_id = Column(Integer, ForeignKey("market_items.id"), nullable=False)
     timestamp = Column(DateTime, default=datetime.utcnow)
+    price_paid: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     user = relationship("User", back_populates="purchases")
     item = relationship("MarketItem", back_populates="purchases")
 
