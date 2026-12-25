@@ -894,7 +894,7 @@ async def create_certificates_batch(
     links_by_name: dict[str, dict[str, str]],
     comment: str | None = None,
 ) -> dict[str, Any]:
-    """Загружает пакет сертификатов; ссылка необязательна (можно дописать позже)."""
+    """Загружает пакет сертификатов; одинаковые файлы сохраняются как отдельные копии."""
     if not is_object_storage_configured():
         raise HTTPException(status_code=503, detail="Хранилище файлов не настроено")
 
@@ -931,19 +931,7 @@ async def create_certificates_batch(
             "batch_id": None,
             "message": "Нет корректных файлов для загрузки",
         }
-    seen_hashes: set[str] = set()
     seen_links: set[str] = set()
-    existing_hashes = {
-        row[0]
-        for row in (
-            await db.execute(
-                select(models.NyCertificate.image_hash).where(
-                    models.NyCertificate.image_hash.is_not(None)
-                )
-            )
-        ).all()
-        if row[0]
-    }
     existing_links = {
         row[0]
         for row in (await db.execute(select(models.NyCertificate.link_url))).all()
@@ -968,12 +956,8 @@ async def create_certificates_batch(
             errors.append({"file_name": filename, "error": str(exc)})
             continue
 
+        # Одинаковые бланки можно грузить копиями: каждый файл — отдельный сертификат в банке.
         digest = asset["digest"]
-        if digest in seen_hashes or digest in existing_hashes:
-            errors.append({"file_name": filename, "error": "Дубль файла"})
-            continue
-
-        seen_hashes.add(digest)
         if link:
             seen_links.add(link)
 
