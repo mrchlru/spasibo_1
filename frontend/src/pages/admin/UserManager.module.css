@@ -94,6 +94,17 @@
     cursor: pointer;
 }
 
+.userIdLine {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: #666;
+}
+
+.userIdLine strong {
+  color: #222;
+  font-variant-numeric: tabular-nums;
+}
+
 .formGrid {
   display: grid;
   grid-template-columns: 1fr 1fr;

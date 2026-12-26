@@ -243,6 +243,9 @@ function EditUserModal({ user, canGrantAdmin, onClose, onSave, onDelete, onChang
                 <button onClick={onClose} className={userManagerStyles.closeButton}><FaTimes /></button>
 
                 <h2>Редактирование: {user.first_name} {user.last_name}</h2>
+                <p className={userManagerStyles.userIdLine}>
+                    ID сотрудника: <strong>{user.id}</strong>
+                </p>
                 <form onSubmit={handleSave} autoComplete="off">
                     <div className={userManagerStyles.formGrid}>
                         <input name="first_name" value={formData.first_name || ''} onChange={handleChange} placeholder="Имя" className={styles.input} autoComplete="off" />
@@ -685,7 +688,7 @@ function UserManager({ canGrantAdmin = false }) {
                         <div key={user.id} className={userManagerStyles.userItem}>
                             <div className={userManagerStyles.userInfo}>
                                 <strong>{user.first_name} {user.last_name}</strong>
-                                <span>@{user.username || '...'} | {user.position}</span>
+                                <span>ID: {user.id} · @{user.username || '...'} | {user.position}</span>
                                 {user.login && (
                                     <span style={{ fontSize: '12px', color: '#888', marginTop: '4px' }}>
                                         Логин: <strong>{user.login}</strong>
