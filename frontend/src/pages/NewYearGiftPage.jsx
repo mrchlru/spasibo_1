@@ -233,6 +233,8 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
   const [loading, setLoading] = useState(true);
   const [eventOpen, setEventOpen] = useState(true);
   const [eventEnded, setEventEnded] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [previewOnly, setPreviewOnly] = useState(false);
   const [phase, setPhase] = useState('hang');
   const [hung, setHung] = useState(0);
   const [hungFlags, setHungFlags] = useState([false, false, false, false]);
@@ -401,6 +403,14 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
         const data = stateRes.data || {};
         setEventOpen(Boolean(data.is_active));
         setEventEnded(Boolean(data.event_ended));
+        if (data.access_denied) {
+          setAccessDenied(true);
+          setPreviewOnly(false);
+          setHint('Ивент доступен только участникам');
+          return;
+        }
+        setAccessDenied(false);
+        setPreviewOnly(Boolean(data.can_preview) && !data.can_participate);
         const userState = data.user_state;
 
         if (userState === 'gift_opened') {
@@ -607,6 +617,10 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     }
 
     if (phase === 'pick') {
+      if (previewOnly) {
+        setHint('Режим проверки: подарок могут открыть только участники ивента');
+        return;
+      }
       void openBall(index);
     }
   }
@@ -637,7 +651,7 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     );
   }
 
-  const canPlay = eventOpen || phase === 'gift_opened' || phase === 'pick' || phase === 'opening';
+  const canPlay = !accessDenied && (eventOpen || phase === 'gift_opened' || phase === 'pick' || phase === 'opening');
 
   return (
     <div className={styles.page}>

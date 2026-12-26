@@ -79,6 +79,7 @@ function FeedPostModal({ isOpen, editPost, onClose, onSuccess }) {
   const [body, setBody] = useState('');
   const [isPinned, setIsPinned] = useState(false);
   const [hideFromAll, setHideFromAll] = useState(false);
+  const [nyEligibleOnly, setNyEligibleOnly] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -96,6 +97,7 @@ function FeedPostModal({ isOpen, editPost, onClose, onSuccess }) {
       setBody(editPost?.body || '');
       setIsPinned(editPost?.is_pinned || false);
       setHideFromAll(editPost ? !editPost.is_published : false);
+      setNyEligibleOnly(editPost?.audience === 'ny_eligible');
       setAttachments(editPost ? mapExistingAttachments(editPost.attachments) : []);
       window.requestAnimationFrame(() => setModalVisible(true));
       return undefined;
@@ -112,6 +114,7 @@ function FeedPostModal({ isOpen, editPost, onClose, onSuccess }) {
       setBody('');
       setIsPinned(false);
       setHideFromAll(false);
+      setNyEligibleOnly(false);
       setSubmitting(false);
       setError('');
     }, 280);
@@ -293,6 +296,7 @@ function FeedPostModal({ isOpen, editPost, onClose, onSuccess }) {
           title: trimmedTitle,
           body: trimmedBody || null,
           is_pinned: isPinned,
+          audience: nyEligibleOnly ? 'ny_eligible' : 'all',
           attachments: payloadAttachments,
         });
       } else {
@@ -301,6 +305,7 @@ function FeedPostModal({ isOpen, editPost, onClose, onSuccess }) {
           body: trimmedBody || null,
           is_pinned: isPinned,
           is_published: !hideFromAll,
+          audience: nyEligibleOnly ? 'ny_eligible' : 'all',
           attachments: payloadAttachments,
         });
       }
@@ -394,6 +399,15 @@ function FeedPostModal({ isOpen, editPost, onClose, onSuccess }) {
               <span>Скрыть от всех (черновик)</span>
             </label>
           )}
+
+          <label className={styles.checkRow}>
+            <input
+              type="checkbox"
+              checked={nyEligibleOnly}
+              onChange={(event) => setNyEligibleOnly(event.target.checked)}
+            />
+            <span>Только участники новогоднего ивента</span>
+          </label>
 
           <label className={styles.checkRow}>
             <input type="checkbox" checked={isPinned} onChange={(event) => setIsPinned(event.target.checked)} />

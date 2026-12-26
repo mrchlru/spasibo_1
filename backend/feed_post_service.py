@@ -102,6 +102,7 @@ def feed_post_to_response(
         is_pinned=post.is_pinned,
         pin_order=post.pin_order,
         is_published=post.is_published,
+        audience=(getattr(post, "audience", None) or "all"),
         created_by_user_id=post.created_by_user_id,
         author=_user_to_feed_author(getattr(post, "created_by", None)),
         published_at=post.published_at,
@@ -127,15 +128,66 @@ async def get_feed_post_by_id(db: AsyncSession, post_id: int) -> models.FeedPost
     return result.scalars().first()
 
 
-def _can_view_post(post: models.FeedPost, viewer: models.User | None) -> bool:
-    """Проверяет видимость новости для пользователя."""
-    if post.is_published:
-        return True
+FEED_AUDIENCE_ALL = "all"
+FEED_AUDIENCE_NY_ELIGIBLE = "ny_eligible"
+
+
+def normalize_feed_audience(value: str | None) -> str:
+    """Нормализует аудиторию новости."""
+    audience = (value or FEED_AUDIENCE_ALL).strip() or FEED_AUDIENCE_ALL
+    if audience not in {FEED_AUDIENCE_ALL, FEED_AUDIENCE_NY_ELIGIBLE}:
+        raise ValueError("Некорректная аудитория новости")
+    return audience
+
+
+def _can_view_draft(post: models.FeedPost, viewer: models.User | None) -> bool:
+    """Черновик виден автору и тем, кто может публиковать новости."""
     if viewer is None:
         return False
     if post.created_by_user_id == viewer.id:
         return True
     return user_can_publish_feed_posts(viewer)
+
+
+async def user_can_view_feed_post(
+    db: AsyncSession,
+    post: models.FeedPost,
+    viewer: models.User | None,
+    *,
+    viewer_is_ny_eligible: bool | None = None,
+) -> bool:
+    """Проверяет видимость новости: черновик, публикация и аудитория."""
+    if not post.is_published:
+        return _can_view_draft(post, viewer)
+    audience = getattr(post, "audience", None) or FEED_AUDIENCE_ALL
+    if audience == FEED_AUDIENCE_ALL:
+        return True
+    if viewer is None:
+        return False
+    if user_can_publish_feed_posts(viewer) or post.created_by_user_id == viewer.id:
+        return True
+    if audience == FEED_AUDIENCE_NY_ELIGIBLE:
+        if viewer_is_ny_eligible is None:
+            import ny_event_service
+
+            viewer_is_ny_eligible = await ny_event_service.is_ny_eligible_user(db, viewer.id)
+        return bool(viewer_is_ny_eligible)
+    return False
+
+
+async def ensure_feed_post_visible(
+    db: AsyncSession,
+    post: models.FeedPost | None,
+    viewer: models.User | None,
+) -> models.FeedPost:
+    """Возвращает новость или 404, если её нельзя показать этому пользователю."""
+    from fastapi import HTTPException, status
+
+    if post is None or post.is_deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Новость не найдена")
+    if not await user_can_view_feed_post(db, post, viewer):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Новость не найдена")
+    return post
 
 
 async def list_visible_feed_posts(
@@ -144,7 +196,7 @@ async def list_visible_feed_posts(
     viewer: models.User | None,
     pinned_only: bool | None = None,
 ) -> list[models.FeedPost]:
-    """Активные новости для пользователя с учётом черновиков."""
+    """Активные новости для пользователя с учётом черновиков и аудитории."""
     query = (
         select(models.FeedPost)
         .options(*_feed_post_load_options())
@@ -162,7 +214,21 @@ async def list_visible_feed_posts(
 
     result = await db.execute(query)
     posts = list(result.scalars().unique().all())
-    return [post for post in posts if _can_view_post(post, viewer)]
+    viewer_is_ny_eligible = False
+    if viewer is not None:
+        import ny_event_service
+
+        viewer_is_ny_eligible = await ny_event_service.is_ny_eligible_user(db, viewer.id)
+    visible: list[models.FeedPost] = []
+    for post in posts:
+        if await user_can_view_feed_post(
+            db,
+            post,
+            viewer,
+            viewer_is_ny_eligible=viewer_is_ny_eligible,
+        ):
+            visible.append(post)
+    return visible
 
 
 async def list_admin_feed_posts(db: AsyncSession) -> list[models.FeedPost]:
@@ -220,6 +286,7 @@ async def create_publisher_feed_post(
         is_pinned=payload.is_pinned,
         pin_order=int(now.timestamp()) if payload.is_pinned else 0,
         is_published=payload.is_published,
+        audience=normalize_feed_audience(payload.audience),
         created_by_user_id=user.id,
         published_at=now,
     )
@@ -251,6 +318,8 @@ async def update_publisher_feed_post(
 
     data = payload.model_dump(exclude_unset=True, exclude={"attachments"})
     attachments = payload.attachments if "attachments" in payload.model_fields_set else None
+    if "audience" in data:
+        data["audience"] = normalize_feed_audience(data.get("audience"))
 
     for key, value in data.items():
         setattr(post, key, value)
@@ -342,10 +411,16 @@ async def _broadcast_feed_post_published(db: AsyncSession, post: models.FeedPost
     if body_preview and body_preview != post.title:
         message = f"{post.title}\n{body_preview}"
 
-    result = await db.execute(
-        select(models.User.id).where(models.User.status == "approved")
-    )
-    user_ids = [row[0] for row in result.all()]
+    audience = getattr(post, "audience", None) or FEED_AUDIENCE_ALL
+    if audience == FEED_AUDIENCE_NY_ELIGIBLE:
+        import ny_event_service
+
+        user_ids = await ny_event_service.list_ny_broadcast_recipient_ids(db)
+    else:
+        result = await db.execute(
+            select(models.User.id).where(models.User.status == "approved")
+        )
+        user_ids = [row[0] for row in result.all()]
     for user_id in user_ids:
         await crud._create_notification(
             db,

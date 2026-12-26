@@ -130,6 +130,9 @@ function FeedPostManager() {
                       <div className={styles.badges}>
                         {!post.is_published && <span className={styles.badgeDraft}>Черновик</span>}
                         {post.is_pinned && <span className={styles.badgePinned}>Закреплено</span>}
+                        {post.audience === 'ny_eligible' && (
+                          <span className={styles.badgePinned}>Только участники ивента</span>
+                        )}
                       </div>
                     </div>
                     {post.body && <p className={styles.cardText}>{post.body}</p>}

@@ -2,16 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import styles from '../AdminPage.module.css';
 import localStyles from './NewYearEventManager.module.css';
 import {
+  addAdminNyEligible,
   deleteAdminNyCertificate,
   exportAdminNyStatsCsv,
   fetchAuthedMediaUrl,
   forceEndAdminNyEvent,
   getAdminNyCertificates,
+  getAdminNyEligible,
   getAdminNyPhotos,
   getAdminNySettings,
   getAdminNyStats,
   patchAdminNyCertificate,
   patchAdminNySettings,
+  removeAdminNyEligible,
   resetAdminNyParticipant,
   uploadAdminNyCertificates,
 } from '../../api';
@@ -23,6 +26,7 @@ const TABS = [
   { id: 'certificates', label: 'Сертификаты' },
   { id: 'stats', label: 'Статистика' },
   { id: 'photos', label: 'Участники' },
+  { id: 'access', label: 'Доступ' },
   { id: 'settings', label: 'Настройки' },
 ];
 
@@ -54,6 +58,10 @@ function NewYearEventManager() {
   const [manualLinks, setManualLinks] = useState({});
   const [uploading, setUploading] = useState(false);
   const [uploadReport, setUploadReport] = useState(null);
+  const [eligible, setEligible] = useState([]);
+  const [eligibleQuery, setEligibleQuery] = useState('');
+  const [eligibleUserId, setEligibleUserId] = useState('');
+  const [eligibleBusy, setEligibleBusy] = useState(false);
 
   async function refreshSettings() {
     const response = await getAdminNySettings();
@@ -141,6 +149,11 @@ function NewYearEventManager() {
     setStats(response.data);
   }
 
+  async function refreshEligible() {
+    const response = await getAdminNyEligible();
+    setEligible(response.data.items || []);
+  }
+
   async function refreshPhotos() {
     const response = await getAdminNyPhotos();
     setPhotos(response.data.items || []);
@@ -176,6 +189,9 @@ function NewYearEventManager() {
     }
     if (tab === 'photos') {
       void refreshPhotos().catch(() => showAlert('Не удалось загрузить фото', 'error'));
+    }
+    if (tab === 'access') {
+      void refreshEligible().catch(() => showAlert('Не удалось загрузить список доступа', 'error'));
     }
     // Список и превью грузятся только после входа в раздел ивента и на нужной вкладке.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -595,6 +611,108 @@ function NewYearEventManager() {
                     <td>{row.issued_at ? new Date(row.issued_at).toLocaleString('ru-RU') : '—'}</td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      {tab === 'access' ? (
+        <div className={localStyles.block}>
+          <p className={localStyles.hint}>
+            Ивент, плашка и новогодняя новость доступны только сотрудникам из этого списка.
+            Админы могут открыть ёлку для проверки, но подарок без записи в списке не выдаётся.
+          </p>
+          <form
+            className={localStyles.filters}
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const userId = Number.parseInt(eligibleUserId, 10);
+              if (!Number.isFinite(userId) || userId <= 0) {
+                showAlert('Укажите ID сотрудника', 'error');
+                return;
+              }
+              setEligibleBusy(true);
+              try {
+                await addAdminNyEligible(userId);
+                setEligibleUserId('');
+                await refreshEligible();
+                showAlert('Сотрудник добавлен в список', 'success');
+              } catch (error) {
+                const detail = error.response?.data?.detail;
+                showAlert(typeof detail === 'string' ? detail : 'Не удалось добавить', 'error');
+              } finally {
+                setEligibleBusy(false);
+              }
+            }}
+          >
+            <input
+              placeholder="ID сотрудника"
+              value={eligibleUserId}
+              onChange={(e) => setEligibleUserId(e.target.value)}
+            />
+            <button type="submit" disabled={eligibleBusy}>
+              Добавить
+            </button>
+          </form>
+          <div className={localStyles.filters}>
+            <input
+              placeholder="Поиск по имени, отделу или ID"
+              value={eligibleQuery}
+              onChange={(e) => setEligibleQuery(e.target.value)}
+            />
+          </div>
+          <p className={localStyles.hint}>В списке: {eligible.length}</p>
+          <div className={localStyles.tableWrap}>
+            <table className={localStyles.table}>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Сотрудник</th>
+                  <th>Подразделение</th>
+                  <th>Статус</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {eligible
+                  .filter((row) => {
+                    const q = eligibleQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    return [row.user_id, row.name, row.department, row.status]
+                      .join(' ')
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .map((row) => (
+                    <tr key={row.user_id}>
+                      <td>{row.user_id}</td>
+                      <td>{row.name}</td>
+                      <td>{row.department || '—'}</td>
+                      <td>{row.status || '—'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          disabled={eligibleBusy}
+                          onClick={async () => {
+                            if (!window.confirm(`Убрать ${row.name} из списка участников?`)) return;
+                            setEligibleBusy(true);
+                            try {
+                              await removeAdminNyEligible(row.user_id);
+                              await refreshEligible();
+                            } catch (error) {
+                              const detail = error.response?.data?.detail;
+                              showAlert(typeof detail === 'string' ? detail : 'Не удалось убрать', 'error');
+                            } finally {
+                              setEligibleBusy(false);
+                            }
+                          }}
+                        >
+                          Убрать
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>

@@ -305,6 +305,9 @@ class FeedPost(Base):
     pin_order = Column(Integer, default=0, server_default="0", nullable=False)
     is_published = Column(Boolean, default=True, server_default="true", nullable=False)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    audience: Mapped[str] = mapped_column(
+        String(32), default="all", server_default="all", nullable=False
+    )
     created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     published_at = Column(DateTime, server_default=func.now(), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -575,6 +578,21 @@ class NyParticipant(Base):
 
     user = relationship("User", lazy="selectin")
     certificate = relationship("NyCertificate", lazy="selectin")
+
+
+class NyEventEligibleUser(Base):
+    """Белый список сотрудников, которым доступен новогодний ивент."""
+
+    __tablename__ = "ny_event_eligible_users"
+
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), default=func.now(), nullable=False
+    )
+
+    user = relationship("User", lazy="selectin")
 
 
 class NyEventLog(Base):

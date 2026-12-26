@@ -47,6 +47,7 @@ async def cleanup_feed_posts_outside_visible_feed(
             models.FeedPost.is_pinned.is_(False),
             models.FeedPost.is_published.is_(True),
             models.FeedPost.is_deleted.is_(False),
+            models.FeedPost.audience == "all",
         )
     )
     candidates = list(result.scalars().unique().all())

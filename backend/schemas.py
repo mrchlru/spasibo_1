@@ -1344,6 +1344,7 @@ class FeedPostPublisherCreate(BaseModel):
     body: Optional[str] = None
     is_pinned: bool = False
     is_published: bool = True
+    audience: Literal["all", "ny_eligible"] = "all"
     attachments: list[FeedPostAttachmentInput] = Field(default_factory=list)
 
 
@@ -1353,6 +1354,7 @@ class FeedPostPublisherUpdate(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=255)
     body: Optional[str] = None
     is_pinned: Optional[bool] = None
+    audience: Optional[Literal["all", "ny_eligible"]] = None
     attachments: Optional[list[FeedPostAttachmentInput]] = None
 
 
@@ -1392,6 +1394,7 @@ class FeedPostResponse(BaseModel):
     is_pinned: bool
     pin_order: int
     is_published: bool
+    audience: str = "all"
     created_by_user_id: Optional[int] = None
     author: Optional[FeedPostAuthor] = None
     published_at: datetime

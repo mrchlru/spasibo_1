@@ -155,7 +155,8 @@ async def register_feed_post_view_route(
     import feed_engagement_service
 
     post = await feed_post_service.get_feed_post_by_id(db, post_id)
-    if post is None or post.is_deleted or not post.is_published:
+    post = await feed_post_service.ensure_feed_post_visible(db, post, current_user)
+    if not post.is_published:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Новость не найдена")
     view_count = await feed_engagement_service.register_feed_post_view(
         db,
@@ -176,7 +177,8 @@ async def toggle_feed_post_reaction_route(
     import feed_engagement_service
 
     post = await feed_post_service.get_feed_post_by_id(db, post_id)
-    if post is None or post.is_deleted or not post.is_published:
+    post = await feed_post_service.ensure_feed_post_visible(db, post, current_user)
+    if not post.is_published:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Новость не найдена")
     try:
         return await feed_engagement_service.toggle_feed_post_reaction(

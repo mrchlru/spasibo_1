@@ -973,3 +973,11 @@ export const patchAdminNyPhoto = (userId, visible) =>
 
 export const resetAdminNyParticipant = (userId) =>
   apiClient.post(`/admin/ny/photos/${userId}/reset`, {}, getAuthHeaders());
+
+export const getAdminNyEligible = () => apiClient.get('/admin/ny/eligible', getAuthHeaders());
+
+export const addAdminNyEligible = (userId) =>
+  apiClient.post('/admin/ny/eligible', { user_id: userId }, getAuthHeaders());
+
+export const removeAdminNyEligible = (userId) =>
+  apiClient.delete(`/admin/ny/eligible/${userId}`, getAuthHeaders());

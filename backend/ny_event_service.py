@@ -211,6 +211,72 @@ async def get_participant(db: AsyncSession, user_id: int) -> models.NyParticipan
     return result.scalar_one_or_none()
 
 
+async def is_ny_eligible_user(db: AsyncSession, user_id: int) -> bool:
+    """Проверяет, есть ли сотрудник в белом списке новогоднего ивента."""
+    result = await db.execute(
+        select(models.NyEventEligibleUser.user_id).where(
+            models.NyEventEligibleUser.user_id == user_id
+        )
+    )
+    return result.scalar_one_or_none() is not None
+
+
+def user_can_preview_ny_event(user: models.User | None) -> bool:
+    """Админ может открыть ивент для проверки, даже если его нет в списке."""
+    return bool(user is not None and user.is_admin)
+
+
+async def user_can_access_ny_event(db: AsyncSession, user: models.User) -> bool:
+    """Плашка, экран ёлки и стена: участник из списка или админ."""
+    if user_can_preview_ny_event(user):
+        return True
+    return await is_ny_eligible_user(db, user.id)
+
+
+async def user_can_claim_ny_gift(db: AsyncSession, user: models.User) -> bool:
+    """Выдача сертификата только сотрудникам из белого списка."""
+    return await is_ny_eligible_user(db, user.id)
+
+
+async def require_ny_event_access(db: AsyncSession, user: models.User) -> None:
+    """Запрещает экраны ивента всем, кроме участников и админов."""
+    if await user_can_access_ny_event(db, user):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Ивент доступен только участникам",
+    )
+
+
+async def require_ny_event_claim(db: AsyncSession, user: models.User) -> None:
+    """Запрещает выдачу подарка вне белого списка."""
+    if await user_can_claim_ny_gift(db, user):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Подарок могут открыть только участники ивента",
+    )
+
+
+async def list_ny_eligible_user_ids(db: AsyncSession) -> list[int]:
+    """ID сотрудников из белого списка ивента."""
+    result = await db.execute(select(models.NyEventEligibleUser.user_id))
+    return [int(row[0]) for row in result.all()]
+
+
+async def list_ny_broadcast_recipient_ids(db: AsyncSession) -> list[int]:
+    """Одобренные участники ивента — аудитория новости и пуша."""
+    result = await db.execute(
+        select(models.User.id)
+        .join(
+            models.NyEventEligibleUser,
+            models.NyEventEligibleUser.user_id == models.User.id,
+        )
+        .where(models.User.status == "approved")
+    )
+    return [int(row[0]) for row in result.all()]
+
+
 async def _ensure_participant(db: AsyncSession, user_id: int) -> models.NyParticipant:
     """Создаёт запись участника без фото, если её ещё нет."""
     participant = await get_participant(db, user_id)
@@ -243,9 +309,12 @@ async def build_state_payload(
     force_ended = is_force_ended(settings)
     event_ended = force_ended or bool(settings.ends_at and now > settings.ends_at)
     grace_until = banner_grace_ends_at(settings)
-    show_banner = is_banner_visible(settings, now=now)
-    show_profile_entry = is_profile_entry_visible(settings)
-    if track_open:
+    can_participate = await user_can_claim_ny_gift(db, user)
+    can_preview = user_can_preview_ny_event(user)
+    can_access = can_participate or can_preview
+    show_banner = can_access and is_banner_visible(settings, now=now)
+    show_profile_entry = can_access and is_profile_entry_visible(settings)
+    if track_open and can_access:
         await _write_log(db, user_id=user.id, event_type="open_screen", payload={"state": user_state})
         await db.commit()
     if user_state == "gift_opened":
@@ -272,6 +341,9 @@ async def build_state_payload(
         "banner_visible": show_banner,
         "banner_subtitle": subtitle,
         "profile_entry_visible": show_profile_entry,
+        "can_participate": can_participate,
+        "can_preview": can_preview,
+        "access_denied": not can_access,
     }
 
 
@@ -326,6 +398,7 @@ async def upload_participant_photo(
     rate_key: str,
 ) -> models.NyParticipant:
     """Загружает/заменяет фото участника до открытия подарка."""
+    await require_ny_event_claim(db, user)
     ny_photo_rate_limiter.check_or_raise(rate_key)
     settings = await get_or_create_settings(db)
     if not is_event_window_open(settings):
@@ -509,6 +582,7 @@ async def _deliver_gift_notifications_detached(user_id: int, certificate_id: int
 
 async def reserve_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> dict[str, Any]:
     """Deprecated: новых claim нет. Возвращает уже выданный сертификат, если есть."""
+    await require_ny_event_claim(db, user)
     ny_gift_reserve_rate_limiter.check_or_raise(rate_key)
     await _lock_ny_user(db, user.id)
 
@@ -530,6 +604,7 @@ async def reserve_gift(db: AsyncSession, user: models.User, *, rate_key: str) ->
 
 async def open_gift(db: AsyncSession, user: models.User, *, rate_key: str) -> dict[str, Any]:
     """Единственная выдача: claim + gift_opened_at (идемпотентно, всегда выигрыш)."""
+    await require_ny_event_claim(db, user)
     await _lock_ny_user(db, user.id)
     settings = await get_or_create_settings(db)
 
@@ -665,6 +740,7 @@ async def _deliver_gift_notifications(
 
 async def get_my_gift(db: AsyncSession, user: models.User) -> dict[str, Any]:
     """Возвращает выданный подарок текущего пользователя."""
+    await require_ny_event_access(db, user)
     cert = await _fetch_certificate_for_user(db, user.id)
     if cert is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Подарок ещё не получен")
@@ -678,6 +754,7 @@ async def load_object_for_owner(
     kind: str,
 ) -> tuple[bytes, str]:
     """Читает байты файла подарка владельца."""
+    await require_ny_event_access(db, user)
     cert = await _fetch_certificate_for_user(db, user.id)
     if cert is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Подарок не найден")
@@ -710,6 +787,7 @@ async def list_wall(
     seed: str | None = None,
 ) -> dict[str, Any]:
     """Страница стены фото со стабильным shuffle по seed сессии."""
+    await require_ny_event_access(db, user)
     limit = max(1, min(limit, 200))
     cursor = max(0, cursor)
     settings = await get_or_create_settings(db)
@@ -768,6 +846,7 @@ async def load_wall_photo(
     thumb: bool,
 ) -> tuple[bytes, str]:
     """Отдаёт фото участника со стены (видимое или своё)."""
+    await require_ny_event_access(db, requester)
     participant = await get_participant(db, target_user_id)
     if participant is None:
         raise HTTPException(status_code=404, detail="Фото не найдено")
@@ -1687,3 +1766,61 @@ def parse_links_table_file(filename: str, raw: bytes) -> dict[str, dict[str, str
             rows.append(row)
         return _mapping_from_rows(rows)
     return parse_links_csv(raw)
+
+
+def _eligible_user_payload(user: models.User) -> dict[str, Any]:
+    """Краткая карточка сотрудника из белого списка."""
+    name = " ".join(part for part in [user.first_name or "", user.last_name or ""] if part).strip()
+    return {
+        "user_id": user.id,
+        "name": name or f"id:{user.id}",
+        "department": user.department or "",
+        "status": user.status or "",
+    }
+
+
+async def list_eligible_users(db: AsyncSession) -> list[dict[str, Any]]:
+    """Список сотрудников, которым открыт новогодний ивент."""
+    result = await db.execute(
+        select(models.NyEventEligibleUser)
+        .order_by(models.NyEventEligibleUser.user_id.asc())
+    )
+    rows = list(result.scalars().all())
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        user = row.user
+        if user is None:
+            items.append(
+                {
+                    "user_id": row.user_id,
+                    "name": f"id:{row.user_id}",
+                    "department": "",
+                    "status": "",
+                }
+            )
+            continue
+        items.append(_eligible_user_payload(user))
+    items.sort(key=lambda item: (str(item["name"]).lower(), int(item["user_id"])))
+    return items
+
+
+async def add_eligible_user(db: AsyncSession, user_id: int) -> dict[str, Any]:
+    """Добавляет сотрудника в белый список ивента."""
+    user = await db.get(models.User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
+    existing = await db.get(models.NyEventEligibleUser, user_id)
+    if existing is None:
+        db.add(models.NyEventEligibleUser(user_id=user_id))
+        await db.commit()
+    return _eligible_user_payload(user)
+
+
+async def remove_eligible_user(db: AsyncSession, user_id: int) -> None:
+    """Убирает сотрудника из белого списка ивента."""
+    existing = await db.get(models.NyEventEligibleUser, user_id)
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не в списке")
+    await db.delete(existing)
+    await db.commit()
+

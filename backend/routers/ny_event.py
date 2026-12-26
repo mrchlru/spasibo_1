@@ -49,6 +49,12 @@ class NyPhotoVisibilityPatch(BaseModel):
     visible: bool
 
 
+class NyEligibleUserAdd(BaseModel):
+    """Добавление сотрудника в белый список ивента."""
+
+    user_id: int = Field(..., ge=1)
+
+
 @router.get("/state")
 async def get_ny_state(
     track_open: bool = Query(False),
@@ -388,3 +394,34 @@ async def admin_ny_photo_thumb(
         thumb=True,
     )
     return Response(content=data, media_type=content_type)
+
+
+@admin_router.get("/eligible")
+async def admin_list_ny_eligible(
+    _: models.User = Depends(get_current_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Белый список сотрудников новогоднего ивента."""
+    items = await ny_event_service.list_eligible_users(db)
+    return {"items": items, "total": len(items)}
+
+
+@admin_router.post("/eligible")
+async def admin_add_ny_eligible(
+    payload: NyEligibleUserAdd,
+    _: models.User = Depends(get_current_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Добавляет сотрудника в белый список ивента."""
+    return await ny_event_service.add_eligible_user(db, payload.user_id)
+
+
+@admin_router.delete("/eligible/{user_id}")
+async def admin_remove_ny_eligible(
+    user_id: int,
+    _: models.User = Depends(get_current_admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Убирает сотрудника из белого списка ивента."""
+    await ny_event_service.remove_eligible_user(db, user_id)
+    return {"ok": True}

@@ -146,6 +146,14 @@ def test_separate_open_and_reserve_limiters_exist() -> None:
     assert ny.ny_gift_open_rate_limiter is not ny.ny_gift_reserve_rate_limiter
 
 
+def test_admin_can_preview_ny_event_without_eligibility() -> None:
+    admin = SimpleNamespace(is_admin=True)
+    staff = SimpleNamespace(is_admin=False)
+    assert ny.user_can_preview_ny_event(admin) is True
+    assert ny.user_can_preview_ny_event(staff) is False
+    assert ny.user_can_preview_ny_event(None) is False
+
+
 if __name__ == "__main__":
     test_event_window_respects_active_and_dates()
     test_banner_visible_only_during_window_or_14_day_grace()
@@ -157,4 +165,5 @@ if __name__ == "__main__":
     test_utc_iso_appends_z()
     test_serialize_settings_includes_banner_until_and_z()
     test_separate_open_and_reserve_limiters_exist()
+    test_admin_can_preview_ny_event_without_eligibility()
     print("ok")
