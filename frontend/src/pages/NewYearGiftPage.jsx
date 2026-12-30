@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import styles from './NewYearGiftPage.module.css';
 import {
   fetchAuthedMediaUrl,
@@ -10,6 +10,8 @@ import { openExternalLink } from '../utils/openExternalLink';
 import { useModalAlert } from '../contexts/ModalAlertContext';
 
 const ORNAMENTS_REQUIRED = 4;
+const STAGE_W = 320;
+const STAGE_H = 400;
 const TRAY_X = [55, 128, 192, 265];
 const SLOT_XY = [
   [160, 114],
@@ -17,6 +19,23 @@ const SLOT_XY = [
   [205, 202],
   [160, 276],
 ];
+
+/**
+ * Подгоняет сцену ёлки под доступную область, сохраняя пропорции 320×400.
+ *
+ * @param {number} width
+ * @param {number} height
+ * @returns {{ width: number, height: number }}
+ */
+function fitStageSize(width, height) {
+  const safeW = Math.max(1, width);
+  const safeH = Math.max(1, height);
+  const scale = Math.min(1, safeW / STAGE_W, safeH / STAGE_H);
+  return {
+    width: STAGE_W * scale,
+    height: STAGE_H * scale,
+  };
+}
 
 /**
  * Склонение «шарик/шарика/шариков».
@@ -251,13 +270,47 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
 
   const canvasRef = useRef(null);
   const stageRef = useRef(null);
+  const playAreaRef = useRef(null);
   const particlesRef = useRef([]);
   const snowRef = useRef([]);
   const blobUrlsRef = useRef([]);
   const lockRef = useRef(false);
+  const [stageSize, setStageSize] = useState(() =>
+    fitStageSize(
+      typeof window === 'undefined' ? STAGE_W : window.innerWidth - 16,
+      typeof window === 'undefined' ? STAGE_H : Math.max(160, window.innerHeight - 220),
+    ),
+  );
 
   const bgMarkup = useMemo(() => buildBackgroundMarkup(), []);
   const treeMarkup = useMemo(() => buildTreeMarkup(), []);
+
+  useLayoutEffect(() => {
+    const area = playAreaRef.current;
+    if (!area) return undefined;
+
+    const update = () => {
+      const rect = area.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) return;
+      const next = fitStageSize(rect.width - 16, rect.height - 4);
+      setStageSize((prev) => (
+        Math.abs(prev.width - next.width) < 0.5 && Math.abs(prev.height - next.height) < 0.5
+          ? prev
+          : next
+      ));
+    };
+
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(area);
+    window.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('resize', update);
+    };
+  }, [phase]);
 
   const rememberBlob = useCallback((url) => {
     if (url) blobUrlsRef.current.push(url);
@@ -536,11 +589,12 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
     setHint('Ура! Шарик открывается…');
 
     const stage = stageRef.current;
+    const canvas = canvasRef.current;
     const ballEl = stage?.querySelector(`[data-ball="${index}"]`);
-    if (ballEl && stage) {
+    if (ballEl && canvas) {
       const br = ballEl.getBoundingClientRect();
-      const sr = stage.getBoundingClientRect();
-      burst(90, br.left - sr.left + 25, br.top - sr.top + 25);
+      const cr = canvas.getBoundingClientRect();
+      burst(90, br.left - cr.left + br.width / 2, br.top - cr.top + br.height / 2);
       if (!reduceMotion) {
         ballEl.animate(
           [{ transform: 'scale(1)' }, { transform: 'scale(1.5)' }, { transform: 'scale(0)', opacity: 0 }],
@@ -674,10 +728,20 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
         dangerouslySetInnerHTML={{ __html: bgMarkup }}
       />
 
-      <div className={styles.stage} ref={stageRef} id="ny-stage">
+      <div
+        className={`${styles.playArea}${phase === 'gift_opened' ? ` ${styles.playAreaWithGift}` : ''}`}
+        ref={playAreaRef}
+      >
+      <div
+        className={styles.stage}
+        ref={stageRef}
+        id="ny-stage"
+        style={{ width: `${stageSize.width}px`, height: `${stageSize.height}px` }}
+      >
         <svg
           className={styles.tree}
           viewBox="0 0 320 400"
+          preserveAspectRatio="xMidYMid meet"
           aria-hidden="true"
           dangerouslySetInnerHTML={{ __html: treeMarkup }}
         />
@@ -708,8 +772,8 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
               data-ball={index}
               className={classNames}
               style={{
-                left: `${pos[0]}px`,
-                top: `${pos[1]}px`,
+                left: `${(pos[0] / STAGE_W) * 100}%`,
+                top: `${(pos[1] / STAGE_H) * 100}%`,
                 '--d': `${index * 0.25}s`,
               }}
               aria-label={`Шарик ${index + 1}`}
@@ -719,6 +783,7 @@ function NewYearGiftPage({ onBack, initialOpenGift = false }) {
             />
           );
         })}
+      </div>
       </div>
 
       <div className={styles.santa}>
